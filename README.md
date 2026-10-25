@@ -184,6 +184,10 @@ npx wrangler secret put SETUP_TOKEN
 
 首次部署后打开站点，输入 `SETUP_TOKEN` 创建管理员。初始化完成后请妥善保存初始化令牌；可以在 Cloudflare 控制台旋转或重设该 Secret，但重设它不会重置管理员账户。`ENCRYPTION_KEY` 用于解密已保存的 R2 凭据，丢失或直接更换会导致既有凭据无法解密；在没有密钥迁移工具的当前版本，不要随意更改此密钥。
 
+在 Worker 的「设置 → 变量和机密」中添加文本变量 `APP_ORIGIN`，值只填写完整站点来源，例如 `https://drive.example.com`，不要带引号、`APP_ORIGIN=` 或路径。控制台的值与 `.dev.vars` 文件的写法不同。保存并部署后生效。
+
+如果初始化提示 `The request could not be completed.`，且 Worker 日志包含 `Invalid URL string.`，请检查上述 `APP_ORIGIN` 格式。新版本会直接提示 `INVALID_APP_ORIGIN` 及修正方法；修正后可以重新提交初始化。
+
 ### 3. R2 CORS 自动配置（v0.1.8）
 
 - 新建 R2 桶后，Worker 会尝试自动写入仅允许当前云盘站点来源的 CORS 规则：`GET`、`HEAD`、`PUT`，允许 `Content-Type`，暴露 `ETag`，预检缓存 3600 秒。

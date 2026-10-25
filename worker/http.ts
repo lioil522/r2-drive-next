@@ -59,6 +59,19 @@ export function contentDispositionFilename(name: string): string {
 export function assertSafeOrigin(request: Request, configuredOrigin?: string): void {
   const origin = request.headers.get('origin');
   if (!origin) return;
-  const expected = configuredOrigin ? new URL(configuredOrigin).origin : new URL(request.url).origin;
+  const raw = configuredOrigin?.trim();
+  let expected = new URL(request.url).origin;
+  if (raw) {
+    let parsed: URL;
+    try {
+      parsed = new URL(raw);
+    } catch {
+      throw new HttpError(503, 'APP_ORIGIN 配置无效：请填写完整站点地址（例如 https://drive.example.com），不要包含引号或 APP_ORIGIN=。', 'INVALID_APP_ORIGIN');
+    }
+    if (!['http:', 'https:'].includes(parsed.protocol) || parsed.origin === 'null' || parsed.username || parsed.password) {
+      throw new HttpError(503, 'APP_ORIGIN 必须是 HTTP 或 HTTPS 站点地址，且不能包含用户名或密码。', 'INVALID_APP_ORIGIN');
+    }
+    expected = parsed.origin;
+  }
   if (origin !== expected) throw new HttpError(403, 'Request origin is not allowed.', 'ORIGIN_NOT_ALLOWED');
 }

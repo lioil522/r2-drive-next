@@ -166,4 +166,25 @@ describe('administrator credential updates through the Worker API', () => {
     expect((await request('/auth/me', { cookie: cookieOf(response) })).status).toBe(200);
     expect((await change(cookieOf(response), { username: 'first-admin', currentPassword: oldPassword, newPassword })).status).toBe(200);
   });
+
+  it('reports invalid APP_ORIGIN without initializing and allows setup after correcting it', async () => {
+    db.exec("DELETE FROM settings WHERE key LIKE 'admin_%' OR key='initialized_at'");
+    const body = { token: env.SETUP_TOKEN, username: 'first-admin', password: oldPassword };
+    for (const invalid of ['drive.test', '"https://drive.test"', 'APP_ORIGIN=https://drive.test', 'ftp://drive.test', 'null', 'https://user:password@drive.test']) {
+      env.APP_ORIGIN = invalid;
+      const response = await request('/setup', { method: 'POST', body });
+      expect(response.status).toBe(503);
+      expect(await response.json()).toMatchObject({ code: 'INVALID_APP_ORIGIN', error: expect.stringContaining('APP_ORIGIN') });
+      expect(response.headers.get('set-cookie')).toBeNull();
+      expect(await (await request('/setup/status')).json()).toEqual({ configured: false });
+    }
+    env.APP_ORIGIN = `  ${origin}/  `;
+    const forbidden = await request('/setup', { method: 'POST', body, headers: { origin: 'https://other.test' } });
+    expect(forbidden.status).toBe(403);
+    expect(await forbidden.json()).toMatchObject({ code: 'ORIGIN_NOT_ALLOWED' });
+    expect(await (await request('/setup/status')).json()).toEqual({ configured: false });
+    const response = await request('/setup', { method: 'POST', body });
+    expect(response.status).toBe(201);
+    expect((await request('/auth/me', { cookie: cookieOf(response) })).status).toBe(200);
+  });
 });
