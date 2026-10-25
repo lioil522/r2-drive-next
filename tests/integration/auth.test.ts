@@ -7,6 +7,7 @@ import worker from '../../worker/index';
 import type { Env } from '../../worker/types';
 import { base64UrlEncode, hashPassword, signSession, verifyPassword, verifySession } from '../../worker/crypto';
 import { createSqliteCatalog } from '../helpers/catalog';
+import { enforceWorkersPbkdf2Limit } from '../helpers/web-crypto';
 
 const origin = 'https://drive.test';
 const oldPassword = 'old-password-123';
@@ -159,12 +160,17 @@ describe('administrator credential updates through the Worker API', () => {
     expect(await verifySession(token + '.extra', env.SESSION_SECRET)).toBeNull();
   });
 
-  it('issues usable version-zero sessions during fresh setup', async () => {
+  it('supports setup, login and password updates under the production PBKDF2 limit', async () => {
+    enforceWorkersPbkdf2Limit();
     db.exec("DELETE FROM settings WHERE key LIKE 'admin_%' OR key='initialized_at'");
     const response = await request('/setup', { method: 'POST', body: { token: env.SETUP_TOKEN, username: 'first-admin', password: oldPassword } });
     expect(response.status).toBe(201);
     expect((await request('/auth/me', { cookie: cookieOf(response) })).status).toBe(200);
+    expect((await login('first-admin')).status).toBe(200);
     expect((await change(cookieOf(response), { username: 'first-admin', currentPassword: oldPassword, newPassword })).status).toBe(200);
+    expect((await request('/auth/me', { cookie: cookieOf(response) })).status).toBe(401);
+    expect((await login('first-admin')).status).toBe(401);
+    expect((await login('first-admin', newPassword)).status).toBe(200);
   });
 
   it('reports invalid APP_ORIGIN without initializing and allows setup after correcting it', async () => {

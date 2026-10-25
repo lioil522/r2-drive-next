@@ -188,6 +188,8 @@ npx wrangler secret put SETUP_TOKEN
 
 如果初始化提示 `The request could not be completed.`，且 Worker 日志包含 `Invalid URL string.`，请检查上述 `APP_ORIGIN` 格式。新版本会直接提示 `INVALID_APP_ORIGIN` 及修正方法；修正后可以重新提交初始化。
 
+如果日志包含 `Pbkdf2 failed: iteration counts above 100000 are not supported (requested 310000)`，请更新代码并重新部署后再次初始化。这是线上密码派生次数限制；Node 和部分本地 workerd 版本允许更高次数，因此本地测试成功并不保证线上支持。新建及修改的管理员密码、分享密码采用 100,000 次 PBKDF2-SHA-256，并在哈希中保存算法和次数。旧版无前缀哈希仍按原来的 310,000 次校验（需要运行时支持），不会自动改写存量密码。回归测试会模拟线上 100,000 次上限。
+
 ### 3. R2 CORS 自动配置（v0.1.8）
 
 - 新建 R2 桶后，Worker 会尝试自动写入仅允许当前云盘站点来源的 CORS 规则：`GET`、`HEAD`、`PUT`，允许 `Content-Type`，暴露 `ETag`，预检缓存 3600 秒。

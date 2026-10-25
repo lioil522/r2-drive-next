@@ -72,22 +72,32 @@ export async function decryptJson<T>(value: string, encodedKey: string): Promise
   return JSON.parse(decoder.decode(plaintext)) as T;
 }
 
-async function passwordBits(password: string, salt: Uint8Array): Promise<Uint8Array> {
+// Production Workers can cap PBKDF2 at 100,000 even when local workerd allows more.
+const PASSWORD_ITERATIONS = 100_000;
+const PASSWORD_HASH_PREFIX = `pbkdf2-sha256$${PASSWORD_ITERATIONS}$`;
+const LEGACY_PASSWORD_ITERATIONS = 310_000;
+
+async function passwordBits(password: string, salt: Uint8Array, iterations: number): Promise<Uint8Array> {
   const key = await crypto.subtle.importKey('raw', encoder.encode(password), 'PBKDF2', false, ['deriveBits']);
-  const bits = await crypto.subtle.deriveBits({ name: 'PBKDF2', hash: 'SHA-256', salt: toArrayBuffer(salt), iterations: 310_000 }, key, 256);
+  const bits = await crypto.subtle.deriveBits({ name: 'PBKDF2', hash: 'SHA-256', salt: toArrayBuffer(salt), iterations }, key, 256);
   return new Uint8Array(bits);
 }
 
 export async function hashPassword(password: string): Promise<{ salt: string; hash: string }> {
   const salt = crypto.getRandomValues(new Uint8Array(16));
-  const hash = await passwordBits(password, salt);
-  return { salt: base64UrlEncode(salt), hash: base64UrlEncode(hash) };
+  const hash = await passwordBits(password, salt, PASSWORD_ITERATIONS);
+  return { salt: base64UrlEncode(salt), hash: `${PASSWORD_HASH_PREFIX}${base64UrlEncode(hash)}` };
 }
 
 export async function verifyPassword(password: string, salt: string, expectedHash: string): Promise<boolean> {
   try {
-    const actual = await passwordBits(password, base64UrlDecode(salt));
-    const expected = base64UrlDecode(expectedHash);
+    const versioned = expectedHash.startsWith(PASSWORD_HASH_PREFIX);
+    const encodedHash = versioned ? expectedHash.slice(PASSWORD_HASH_PREFIX.length) : expectedHash;
+    // Only accept the current format or legacy raw 32-byte hashes. Never take
+    // arbitrary iteration counts from stored data or reinterpret legacy hashes.
+    if (!/^[A-Za-z0-9_-]{43}$/.test(encodedHash)) return false;
+    const actual = await passwordBits(password, base64UrlDecode(salt), versioned ? PASSWORD_ITERATIONS : LEGACY_PASSWORD_ITERATIONS);
+    const expected = base64UrlDecode(encodedHash);
     if (actual.length !== expected.length) return false;
     let diff = 0;
     for (let i = 0; i < actual.length; i += 1) diff |= actual[i] ^ expected[i];
