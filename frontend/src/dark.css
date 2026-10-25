@@ -1,0 +1,101 @@
+/* Dark surfaces and readable text, with the same green identity as the light theme. */
+:root[data-theme='dark'] {
+  color-scheme: dark;
+  --bg: #111a16;
+  --panel: #18231e;
+  --panel-2: #1f2d25;
+  --panel-3: #2a3c31;
+  --border: #2d3e33;
+  --border-strong: #496652;
+  --text: #e1ebe4;
+  --muted: #adbdaf;
+  --subtle: #93a697;
+  --accent: #87cfa8;
+  --accent-strong: #a6dfbf;
+  --green: #87cfa8;
+  --amber: #e0ba75;
+  --red: #f0a097;
+  --purple: #c1acdf;
+  --shadow: 0 24px 90px #0008;
+  --green-soft: #243b2e;
+  --amber-soft: #3a3121;
+  --red-soft: #3c2725;
+  --blue-soft: #243441;
+  --purple-soft: #322d40;
+}
+
+/* Surfaces */
+:root[data-theme='dark'] :is(.sidebar, .panel, .metric-card, .file-type-card, .pending-upload-list, .account-card, .modal-card, .public-share-card, .media-navigation) { background: var(--panel); border-color: var(--border); }
+:root[data-theme='dark'] .topbar { background: #18231eed; }
+:root[data-theme='dark'] :is(.screen-center, .auth-layout) { background: var(--bg); }
+:root[data-theme='dark'] :is(.workspace-selector, .sidebar-storage, .search-box, .search-box kbd, .view-switch, .account-id, .task-item-actions > code, .account-usage-meter, .usage-detail-summary > div, .migration-summary, .delete-choice-summary, .create-bucket-form, .file-detail-grid > div) { background: var(--panel-2); border-color: var(--border); }
+:root[data-theme='dark'] :is(.panel-heading, .bucket-capacity, .job-row, .file-list-footer, .file-card > .row-actions, .public-share-meta) { border-color: var(--border); }
+:root[data-theme='dark'] :is(.capacity-bar, .progress-track, .usage-meter-track) { background: var(--panel-3); }
+:root[data-theme='dark'] :is(.capacity-bar > span, .progress-track > span, .usage-meter-track span) { background: var(--accent); }
+:root[data-theme='dark'] .usage-meter-track span.near-limit { background: var(--amber); }
+:root[data-theme='dark'] :is(.modal-backdrop, .nav-open .sidebar-scrim) { background: #050c09ad; }
+
+/* Headings, labels and supporting text */
+:root[data-theme='dark'] :is(.breadcrumbs strong, .metric-value, .panel-title, .insight-strip strong, .data-table td > strong, .file-name, .empty-state > strong, .account-card h3, .bucket-table-name strong, .capacity-numbers strong, .account-usage-head strong, .usage-meter-line strong, .usage-detail-summary strong, .modal-header h2, .migration-summary strong, .delete-choice-summary strong, .provider-picker-title strong, .file-details-heading h3, .file-detail-grid dd, .preview-format, .auth-brand strong, .auth-story h1, .auth-panel h2, .public-share-card h1, .public-share-meta strong) { color: var(--text); }
+:root[data-theme='dark'] :is(.nav-label, .nav-link, .breadcrumbs, .environment-pill, .eyebrow, .metric-note, .section-caption, .panel-subtitle, .capacity-meta, .job-meta, .insight-strip p, .page-footer, .footer-dot, .file-type-card strong span, .file-type-card small, .crumb-button, .file-category-chip, .file-category-chip small, .file-category-hint, .file-view-controls select, .view-switch button, .storage-location, .file-list-footer, .grid-selection, .file-card-open > span, .empty-state p, .loading-line, .upload-progress-top span, .upload-progress-bottom, .account-id span, .account-card-footer > span, .bucket-table-name span, .capacity-numbers span, .table-capacity small, .task-item-actions > code, .usage-meter-line > div:first-child, .usage-meter-foot, .usage-detail-summary span, .stack-form label, .field-label, .public-password, .create-bucket-form label, .attach-form label, .stack-form small, .create-bucket-form small, .migration-summary span, .delete-choice-summary span, .provider-picker-title span, .empty-inline, .file-details-heading p, .file-detail-grid dt, .preview-placeholder, .preview-toolbar label, .preview-caption, .pdf-page-controls > span, .pdf-loading, .center-content, .auth-story-copy > p, .auth-points, .auth-story-footer, .panel-kicker, .auth-panel > p.muted, .auth-footnote, .public-file-size, .public-share-meta span, .public-share-note, .public-share-footer) { color: var(--muted); }
+:root[data-theme='dark'] :is(.sidebar-storage p strong, .account-id code, .environment-pill > svg, .file-crumbs > svg, .storage-location svg, .auth-footnote svg, .auth-story h1 em) { color: var(--accent); }
+:root[data-theme='dark'] :is(.file-type-card > svg, .crumb-piece svg, .search-box, .search-box kbd, .icon-button) { color: var(--subtle); }
+
+/* Navigation and controls */
+:root[data-theme='dark'] :is(.workspace-selector:hover, .nav-link:hover, .file-category-chip:hover) { color: var(--accent); background: var(--panel-2); }
+:root[data-theme='dark'] :is(.nav-link.active, .file-category-chip.active, .sidebar-brand strong span, .auth-brand strong span, .nav-count) { color: var(--accent); background: var(--green-soft); }
+:root[data-theme='dark'] .file-category-chip.active small { color: var(--accent); }
+:root[data-theme='dark'] .avatar { color: var(--accent); background: var(--green-soft); border-color: var(--panel); box-shadow: 0 0 0 1px var(--border); }
+:root[data-theme='dark'] .button { color: var(--text); background: var(--panel-2); border-color: var(--border-strong); }
+:root[data-theme='dark'] .button:hover:not(:disabled) { color: var(--accent-strong); background: var(--panel-3); border-color: var(--accent); }
+:root[data-theme='dark'] :is(.brand-mark, .button.primary) { color: #102b1d; background: var(--accent); border-color: var(--accent); }
+:root[data-theme='dark'] .button.primary:hover:not(:disabled) { color: #102b1d; background: var(--accent-strong); border-color: var(--accent-strong); }
+:root[data-theme='dark'] :is(.button.ghost, .compact-refresh) { color: var(--muted); background: transparent; border-color: transparent; }
+:root[data-theme='dark'] :is(.button.ghost:hover:not(:disabled), .icon-button:hover:not(:disabled)) { color: var(--accent); background: var(--green-soft); border-color: transparent; }
+:root[data-theme='dark'] .icon-button.theme-toggle { color: var(--accent); background: var(--panel-2); border-color: var(--border); }
+:root[data-theme='dark'] .icon-button.theme-toggle:hover { background: var(--panel-3); border-color: var(--border-strong); }
+:root[data-theme='dark'] :is(.stack-form input, .stack-form select, .field-label select, .public-password input, .create-bucket-form input, .attach-form input, .attach-form select, .preview-toolbar select) { color: var(--text); background: var(--bg); border-color: var(--border-strong); }
+:root[data-theme='dark'] input::placeholder { color: var(--subtle); }
+:root[data-theme='dark'] :is(.search-box:focus-within, .stack-form input:focus, .stack-form select:focus, .field-label select:focus, .public-password input:focus, .create-bucket-form input:focus, .attach-form input:focus, .attach-form select:focus) { border-color: var(--accent); box-shadow: 0 0 0 3px #87cfa825; }
+:root[data-theme='dark'] .view-switch button.active { color: var(--accent); background: var(--panel-3); }
+:root[data-theme='dark'] :is(.file-type-card:hover, .file-card:hover) { border-color: var(--border-strong); box-shadow: 0 5px 15px #0002; }
+:root[data-theme='dark'] :is(.file-type-card.active, .file-card.selected) { background: var(--green-soft); border-color: var(--accent); box-shadow: 0 0 0 2px #87cfa81a; }
+:root[data-theme='dark'] ::selection { color: var(--text); background: #3b614b; }
+
+/* Tables and previews */
+:root[data-theme='dark'] :is(.data-table th, .csv-preview-table th) { color: var(--muted); background: var(--panel-2); border-color: var(--border); }
+:root[data-theme='dark'] :is(.data-table td, .csv-preview-table td) { color: var(--text); border-color: var(--border); }
+:root[data-theme='dark'] :is(.data-table tbody tr:hover td, .csv-preview-table tbody tr:hover td) { background: var(--panel-2); }
+:root[data-theme='dark'] .data-table .selected-row td { background: var(--green-soft); }
+:root[data-theme='dark'] :is(.audit-table .audit-details, .data-table td.muted) { color: var(--muted); }
+:root[data-theme='dark'] :is(.file-preview, .preview-toolbar, .preview-caption) { background: var(--panel-2); border-color: var(--border); }
+:root[data-theme='dark'] :is(.text-preview-content, .csv-preview-scroll, .csv-preview-table td) { color: var(--text); background: var(--panel); }
+:root[data-theme='dark'] .pdf-preview-scroll { background: var(--bg); }
+/* Images, video pixels, PDF canvas and the sandboxed DOCX document retain their own colors. */
+
+/* Status colors, icons and feedback */
+:root[data-theme='dark'] :is(.workspace-icon, .bucket-small-icon, .job-type-icon, .insight-icon, .empty-icon, .upload-progress-icon, .pending-upload-icon, .account-icon, .auth-panel-icon, .public-file-illustration, .count-chip, .event-type) { color: var(--accent); background: var(--green-soft); border-color: var(--border); }
+:root[data-theme='dark'] :is(.insight-strip, .bulk-toolbar, .upload-progress-panel, .file-success-notice, .page-feedback, .notice.info-notice) { color: var(--accent); background: var(--green-soft); border-color: #385a43; }
+:root[data-theme='dark'] .success-inline { color: var(--accent); }
+:root[data-theme='dark'] :is(.warning-inline, .usage-meter-error, .delete-choice-warning strong) { color: var(--amber); }
+:root[data-theme='dark'] :is(.notice.warning-notice, .delete-choice-warning) { color: var(--amber); background: var(--amber-soft); border-color: #655136; }
+:root[data-theme='dark'] :is(.error-banner, .button.danger) { color: var(--red); background: var(--red-soft); border-color: #6e443e; }
+:root[data-theme='dark'] :is(.button.danger:hover:not(:disabled), .icon-button.danger-hover:hover:not(:disabled)) { color: #ffc0b8; background: #50312c; border-color: #9b5d51; }
+:root[data-theme='dark'] .file-icon { color: #9ac3e5; background: var(--blue-soft); }
+:root[data-theme='dark'] :is(.pill.success, .usage-state.enabled, .metric-icon.green, .file-icon.document) { color: var(--accent); background: var(--green-soft); }
+:root[data-theme='dark'] :is(.pill.warning, .metric-icon.amber, .file-icon.folder, .file-icon.archive) { color: var(--amber); background: var(--amber-soft); }
+:root[data-theme='dark'] :is(.pill.danger, .usage-state.locked) { color: var(--red); background: var(--red-soft); }
+:root[data-theme='dark'] :is(.pill.info, .metric-icon.blue, .file-icon.video) { color: #9ac3e5; background: var(--blue-soft); }
+:root[data-theme='dark'] :is(.metric-icon.violet, .file-icon.image) { color: var(--purple); background: var(--purple-soft); }
+:root[data-theme='dark'] .file-icon.audio { color: #e3b78f; background: #3d3026; }
+:root[data-theme='dark'] :is(.pill.neutral, .usage-state.disabled) { color: var(--muted); background: var(--panel-3); }
+
+/* Sign-in and public sharing */
+:root[data-theme='dark'] .auth-story { background: var(--panel); }
+:root[data-theme='dark'] .auth-story .eyebrow { color: var(--muted); }
+:root[data-theme='dark'] .public-share-page { background: radial-gradient(ellipse at 50% 30%, #243b2e, transparent 65%), var(--bg); }
+:root[data-theme='dark'] .illustration-cloud { color: var(--accent); background: linear-gradient(150deg, #304637, #1f3025); border-color: var(--border-strong); box-shadow: 0 20px 34px #0003; }
+:root[data-theme='dark'] :is(.illustration-file, .illustration-badge) { color: var(--accent); background: var(--panel-2); border-color: var(--border-strong); }
+:root[data-theme='dark'] :is(.illustration-cloud span, .illustration-file span) { color: var(--muted); }
+:root[data-theme='dark'] .orbit { border-color: #49665280; }
+:root[data-theme='dark'] .orbit-dot { background: var(--accent); border-color: var(--panel-2); }

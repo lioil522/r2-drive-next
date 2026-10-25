@@ -1,0 +1,6 @@
+# Generate independently: openssl rand -base64 32
+ENCRYPTION_KEY="REPLACE_WITH_BASE64_32_BYTE_KEY"
+SESSION_SECRET="REPLACE_WITH_AT_LEAST_32_RANDOM_CHARACTERS"
+SETUP_TOKEN="REPLACE_WITH_A_LONG_RANDOM_ONE_TIME_SETUP_TOKEN"
+# Optional; when set, state-changing requests must match this origin.
+APP_ORIGIN="http://127.0.0.1:5173"
