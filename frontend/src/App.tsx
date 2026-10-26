@@ -20,7 +20,7 @@ import HelpDetails from './HelpDetails';
 interface User { username: string }
 interface Dashboard { accounts: number; buckets: number; files: number; quotaBytes: number; usedBytes: number; reservedBytes: number; activeJobs: number }
 interface ProviderBucket { name: string; createdAt: number | null }
-interface ShareRow { id: string; file_id: string; file_name: string; expires_at: number | null; max_downloads: number | null; downloads: number; created_at: number; revoked_at: number | null; password_protected: boolean; url: string | null }
+interface ShareRow { id: string; file_id: string; file_name: string; is_folder: number; expires_at: number | null; max_downloads: number | null; downloads: number; created_at: number; revoked_at: number | null; password_protected: boolean; url: string | null }
 interface TransferEvent { id: string; type: string; file_id: string; file_name: string; status: string; size_bytes: number; created_at: number; completed_at: number | null; error: string | null }
 interface R2UsageSnapshotView { periodStart: string; classARequests: number; classBRequests: number; unclassifiedRequests: number; refreshedAt: number; lastError?: string | null }
 interface R2UsageView {
@@ -496,7 +496,7 @@ function FilesPage() {
   }
 
   function fileActions(file: FileItem) {
-    return <div className="row-actions">{!file.isFolder && <><button className="icon-button" title="查看详情" aria-label={`查看 ${file.name} 的详情`} onClick={() => setDetailsFile(file)}><Eye size={16} /></button><button className="icon-button" title="下载" disabled={file.status !== 'ready'} onClick={() => void doDownload(file)}><ArrowDownToLine size={16} /></button><button className="icon-button" title="分享" disabled={file.status !== 'ready'} onClick={() => setSharingFile(file)}><Share2 size={16} /></button><button className="icon-button" title="跨账号迁移" disabled={file.status !== 'ready'} onClick={() => setMovingFile(file)}><ArrowRightLeft size={16} /></button></>}<button className="icon-button" title="移动到文件夹" disabled={file.status !== 'ready'} onClick={() => setMovingToFolder([file])}><Move size={16} /></button><button className="icon-button danger-hover" title="删除选项" aria-label={`删除 ${file.name}`} disabled={file.status !== 'ready'} onClick={() => setDeletingItems([file])}><Trash2 size={16} /></button></div>;
+    return <div className="row-actions">{!file.isFolder && <><button className="icon-button" title="查看详情" aria-label={`查看 ${file.name} 的详情`} onClick={() => setDetailsFile(file)}><Eye size={16} /></button><button className="icon-button" title="下载" disabled={file.status !== 'ready'} onClick={() => void doDownload(file)}><ArrowDownToLine size={16} /></button></>}<button className="icon-button" title={file.isFolder ? '分享文件夹' : '分享'} disabled={file.status !== 'ready'} onClick={() => setSharingFile(file)}><Share2 size={16} /></button>{!file.isFolder && <button className="icon-button" title="跨账号迁移" disabled={file.status !== 'ready'} onClick={() => setMovingFile(file)}><ArrowRightLeft size={16} /></button>}<button className="icon-button" title="移动到文件夹" disabled={file.status !== 'ready'} onClick={() => setMovingToFolder([file])}><Move size={16} /></button><button className="icon-button danger-hover" title="删除选项" aria-label={`删除 ${file.name}`} disabled={file.status !== 'ready'} onClick={() => setDeletingItems([file])}><Trash2 size={16} /></button></div>;
   }
 
   return <div className="files-workspace">
@@ -641,7 +641,7 @@ function ShareDialog({ file, onClose, onSubmit, busy, error }: { file: FileItem;
   const [password, setPassword] = useState('');
   const [expiryHours, setExpiryHours] = useState('168');
   const [maxDownloads, setMaxDownloads] = useState('');
-  return <Modal title="创建分享链接" onClose={onClose}><div className="migration-summary"><div className="file-icon file"><Share2 size={18} /></div><div><strong>{file.name}</strong><span>{formatBytes(file.sizeBytes)}</span></div></div><form className="stack-form" onSubmit={(e) => { e.preventDefault(); onSubmit({ password, expiryHours, maxDownloads }); }}><label>提取密码（可选）<input value={password} onChange={(e) => setPassword(e.target.value)} placeholder="留空表示无需密码" maxLength={128} /></label><label>有效期<select value={expiryHours} onChange={(e) => setExpiryHours(e.target.value)}><option value="24">24 小时</option><option value="168">7 天</option><option value="720">30 天</option><option value="">永不过期</option></select></label><label>最大下载次数（可选）<input type="number" value={maxDownloads} onChange={(e) => setMaxDownloads(e.target.value)} min={1} max={1000000} placeholder="不限制" /></label>{error && <ErrorBanner message={error} />}<div className="modal-actions"><button type="button" className="button secondary" onClick={onClose}>取消</button><button className="button primary" disabled={busy}>{busy ? '创建中…' : '创建并复制链接'}</button></div></form></Modal>;
+  return <Modal title={file.isFolder ? '创建文件夹分享链接' : '创建分享链接'} onClose={onClose}><div className="migration-summary"><div className={`file-icon ${file.isFolder ? 'folder' : 'file'}`}>{file.isFolder ? <Folder size={18} /> : <Share2 size={18} />}</div><div><strong>{file.name}</strong><span>{file.isFolder ? '文件夹分享 · 访问者可浏览并下载其中的文件' : formatBytes(file.sizeBytes)}</span></div></div><form className="stack-form" onSubmit={(e) => { e.preventDefault(); onSubmit({ password, expiryHours, maxDownloads }); }}><label>提取密码（可选）<input value={password} onChange={(e) => setPassword(e.target.value)} placeholder="留空表示无需密码" maxLength={128} /></label><label>有效期<select value={expiryHours} onChange={(e) => setExpiryHours(e.target.value)}><option value="24">24 小时</option><option value="168">7 天</option><option value="720">30 天</option><option value="">永不过期</option></select></label><label>最大下载次数（可选）<input type="number" value={maxDownloads} onChange={(e) => setMaxDownloads(e.target.value)} min={1} max={1000000} placeholder="不限制" />{file.isFolder && <small>文件夹分享按每次文件下载计数。</small>}</label>{error && <ErrorBanner message={error} />}<div className="modal-actions"><button type="button" className="button secondary" onClick={onClose}>取消</button><button className="button primary" disabled={busy}>{busy ? '创建中…' : '创建并复制链接'}</button></div></form></Modal>;
 }
 
 function AccountsPage() {
@@ -879,7 +879,7 @@ function SharesPage() {
   return <><PageHeading title="分享链接" subtitle="查看、复制或撤销分享链接。" actions={<><RefreshButton label="刷新分享" onRefresh={() => ensureQueriesRefreshed([shares.refetch()])} /><Link to="/files" className="button primary"><Share2 size={16} />从文件创建分享</Link></>} />
     {notice && <div className="success-inline page-feedback"><CheckCircle2 size={15} />{notice}</div>}
     {(shares.data?.length ?? 0) > 0 && <div className="bulk-toolbar share-cleanup-toolbar"><span>共 {shares.data?.length ?? 0} 条记录，其中 {inactiveCount} 条已失效。清空历史会同时撤销仍有效的分享链接。</span><button className="button danger small" disabled={clearHistory.isPending} onClick={() => { if (window.confirm(`确定清空全部 ${shares.data?.length ?? 0} 条分享记录？所有现有分享链接都将失效，且无法恢复。`)) clearHistory.mutate(); }}>{clearHistory.isPending ? '清空中…' : '清空分享历史'}</button></div>}
-    {shares.isLoading ? <LoadingLine /> : !shares.data?.length ? <div className="panel"><EmptyState icon={Share2} title="暂无分享链接" description="从文件管理创建分享后，链接会保存在这里，可随时再次查看。" action={<Link to="/files" className="button primary">打开文件管理</Link>} /></div> : <section className="panel"><div className="table-scroll"><table className="data-table"><thead><tr><th>文件</th><th>保护方式</th><th>下载次数</th><th>有效期</th><th>创建时间</th><th>分享链接</th><th className="actions-col">操作</th></tr></thead><tbody>{shares.data.map((share) => { const inactive = Boolean(share.revoked_at || (share.expires_at && share.expires_at <= Date.now()) || (share.max_downloads !== null && share.downloads >= share.max_downloads)); return <tr key={share.id}><td><div className="file-name-cell"><div className="file-icon file"><Share2 size={16} /></div><strong>{share.file_name}</strong></div></td><td>{share.password_protected ? <Pill tone="success">密码保护</Pill> : <Pill tone="warning">公开访问</Pill>}</td><td className="tabular">{share.downloads}{share.max_downloads ? ` / ${share.max_downloads}` : ' / 不限'}</td><td>{share.expires_at ? <span className={share.expires_at <= Date.now() ? 'error-text' : ''}>{dateTime(share.expires_at)}</span> : '永不过期'}</td><td className="muted">{new Date(share.created_at).toLocaleString()}</td><td>{share.url ? <div className="share-url-actions"><button className="button secondary small" title="复制链接" onClick={() => void copyShare(share.url!)}><Copy size={13} />复制</button><button className="button ghost small" title="打开分享链接" onClick={() => window.open(share.url!, '_blank', 'noopener,noreferrer')}><ExternalLink size={13} />打开</button></div> : <span className="muted" title="旧版本只存令牌哈希，不能重新生成原链接">旧记录无法恢复链接</span>}</td><td><div className="row-actions">{share.revoked_at ? <Pill tone="neutral">已撤销</Pill> : !inactive ? <button className="button ghost small" onClick={() => { if (window.confirm('确定撤销此分享？已经签发的短期下载链接在到期前仍可能有效。')) revoke.mutate(share.id); }}><X size={14} />撤销</button> : <Pill tone="neutral">已失效</Pill>}</div></td></tr>; })}</tbody></table></div></section>}
+    {shares.isLoading ? <LoadingLine /> : !shares.data?.length ? <div className="panel"><EmptyState icon={Share2} title="暂无分享链接" description="从文件管理创建分享后，链接会保存在这里，可随时再次查看。" action={<Link to="/files" className="button primary">打开文件管理</Link>} /></div> : <section className="panel"><div className="table-scroll"><table className="data-table"><thead><tr><th>文件</th><th>保护方式</th><th>下载次数</th><th>有效期</th><th>创建时间</th><th>分享链接</th><th className="actions-col">操作</th></tr></thead><tbody>{shares.data.map((share) => { const inactive = Boolean(share.revoked_at || (share.expires_at && share.expires_at <= Date.now()) || (share.max_downloads !== null && share.downloads >= share.max_downloads)); return <tr key={share.id}><td><div className="file-name-cell"><div className={`file-icon ${share.is_folder ? 'folder' : 'file'}`}>{share.is_folder ? <Folder size={16} /> : <Share2 size={16} />}</div><strong>{share.file_name}</strong>{share.is_folder ? <Pill tone="neutral">文件夹</Pill> : null}</div></td><td>{share.password_protected ? <Pill tone="success">密码保护</Pill> : <Pill tone="warning">公开访问</Pill>}</td><td className="tabular">{share.downloads}{share.max_downloads ? ` / ${share.max_downloads}` : ' / 不限'}</td><td>{share.expires_at ? <span className={share.expires_at <= Date.now() ? 'error-text' : ''}>{dateTime(share.expires_at)}</span> : '永不过期'}</td><td className="muted">{new Date(share.created_at).toLocaleString()}</td><td>{share.url ? <div className="share-url-actions"><button className="button secondary small" title="复制链接" onClick={() => void copyShare(share.url!)}><Copy size={13} />复制</button><button className="button ghost small" title="打开分享链接" onClick={() => window.open(share.url!, '_blank', 'noopener,noreferrer')}><ExternalLink size={13} />打开</button></div> : <span className="muted" title="旧版本只存令牌哈希，不能重新生成原链接">旧记录无法恢复链接</span>}</td><td><div className="row-actions">{share.revoked_at ? <Pill tone="neutral">已撤销</Pill> : !inactive ? <button className="button ghost small" onClick={() => { if (window.confirm('确定撤销此分享？已经签发的短期下载链接在到期前仍可能有效。')) revoke.mutate(share.id); }}><X size={14} />撤销</button> : <Pill tone="neutral">已失效</Pill>}</div></td></tr>; })}</tbody></table></div></section>}
   </>;
 }
 
@@ -1021,14 +1021,110 @@ function Modal({ title, onClose, children, wide = false, className = '' }: { tit
   return <div className="modal-backdrop" role="presentation" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}><div ref={dialogRef} tabIndex={-1} className={`modal-card ${wide ? 'wide' : ''} ${className}`} role="dialog" aria-modal="true" aria-label={title}><div className="modal-header"><h2 title={title}>{title}</h2><button className="icon-button" onClick={onClose} aria-label="关闭弹窗"><X size={18} /></button></div><div className="modal-body">{children}</div></div></div>;
 }
 
+interface PublicShareMeta {
+  fileName: string; sizeBytes: number; contentType: string; isFolder?: boolean;
+  passwordRequired: boolean; expiresAt: number | null; remainingDownloads: number | null;
+}
+interface PublicShareEntry { id: string; name: string; isFolder: boolean; sizeBytes: number; contentType: string; updatedAt: number }
+interface PublicShareListing { folder: { id: string; name: string; parentId: string | null; isRoot: boolean }; entries: PublicShareEntry[] }
+
 function PublicSharePage() {
   const { token = '' } = useParams();
+  const validToken = /^[A-Za-z0-9_-]{32,128}$/.test(token);
   const [password, setPassword] = useState('');
   const [error, setError] = useState('');
   const [done, setDone] = useState(false);
-  const share = useQuery({ queryKey: ['public-share', token], queryFn: () => api<{ fileName: string; sizeBytes: number; contentType: string; passwordRequired: boolean; expiresAt: number | null; remainingDownloads: number | null }>(`/public/shares/${token}`), retry: false, enabled: /^[A-Za-z0-9_-]{32,128}$/.test(token) });
-  const download = useMutation({ mutationFn: () => api<{ url: string; expiresIn: number }>(`/public/shares/${token}/download`, jsonBody({ password: password || undefined })), onSuccess: (result) => { setDone(true); window.location.assign(result.url); }, onError: (e) => setError(messageOf(e)) });
-  return <div className="public-share-page"><div className="public-share-header"><Link to="/" className="sidebar-brand"><div className="brand-mark"><Cloud size={21} /></div><div><strong>R2 Drive</strong></div></Link><Pill tone="success"><ShieldCheck size={12} />文件分享</Pill></div><div className="public-share-card">{share.isLoading ? <LoadingLine /> : share.isError ? <EmptyState icon={AlertCircle} title="分享链接不可用" description={messageOf(share.error)} /> : share.data ? <><div className="public-file-illustration"><FileText size={31} /></div><h1>{share.data.fileName}</h1><p className="public-file-size">{formatBytes(share.data.sizeBytes)} <span>·</span> {share.data.contentType}</p><div className="public-share-meta"><div><span>链接有效期</span><strong>{dateTime(share.data.expiresAt)}</strong></div><div><span>剩余下载次数</span><strong>{share.data.remainingDownloads ?? '不限'}</strong></div></div>{share.data.passwordRequired && <label className="public-password">提取密码<input type="password" value={password} onChange={(e) => setPassword(e.target.value)} placeholder="输入分享密码" autoComplete="off" /></label>}{error && <ErrorBanner message={error} />}<button className="button primary full" disabled={download.isPending || done} onClick={() => download.mutate()}>{download.isPending ? <LoaderCircle size={17} className="spin" /> : <ArrowDownToLine size={17} />}{download.isPending ? '正在准备下载…' : done ? '正在跳转…' : '下载文件'}</button><p className="public-share-note"><LockKeyhole size={13} />请在有效期与下载次数内使用链接。</p></> : null}</div><div className="public-share-footer">Powered by R2 Drive <span>·</span> Cloudflare R2</div></div>;
+  const [unlocked, setUnlocked] = useState(false);
+  // Folder shares are browsed relative to the shared root; crumbs hold the path below it.
+  const [crumbs, setCrumbs] = useState<Array<{ id: string; name: string }>>([]);
+  const share = useQuery({ queryKey: ['public-share', token], queryFn: () => api<PublicShareMeta>(`/public/shares/${token}`), retry: false, enabled: validToken });
+  const isFolder = Boolean(share.data?.isFolder);
+  const parentId = crumbs.length ? crumbs[crumbs.length - 1].id : null;
+  const listing = useQuery({
+    queryKey: ['public-share-entries', token, parentId, password],
+    queryFn: () => api<PublicShareListing>(`/public/shares/${token}/entries`, jsonBody({ password: password || undefined, parentId })),
+    enabled: validToken && isFolder && (!share.data?.passwordRequired || unlocked), retry: false,
+  });
+  const download = useMutation({
+    mutationFn: (fileId?: string) => api<{ url: string }>(`/public/shares/${token}/download`, jsonBody({ password: password || undefined, ...(fileId ? { fileId } : {}) })),
+    onSuccess: (result) => { setError(''); setDone(true); window.location.assign(result.url); window.setTimeout(() => setDone(false), 5000); },
+    onError: (e) => setError(messageOf(e)),
+  });
+
+  const passwordField = share.data?.passwordRequired
+    ? <label className="public-password">提取密码<input type="password" value={password} onChange={(event) => { setPassword(event.target.value); setError(''); }} placeholder="输入分享密码" autoComplete="off" /></label>
+    : null;
+
+  function renderFileShare(meta: PublicShareMeta) {
+    return <>
+      <div className="public-file-illustration"><FileText size={31} /></div>
+      <h1>{meta.fileName}</h1>
+      <p className="public-file-size">{formatBytes(meta.sizeBytes)} <span>·</span> {meta.contentType}</p>
+      <div className="public-share-meta">
+        <div><span>链接有效期</span><strong>{dateTime(meta.expiresAt)}</strong></div>
+        <div><span>剩余下载次数</span><strong>{meta.remainingDownloads ?? '不限'}</strong></div>
+      </div>
+      {passwordField}
+      {error && <ErrorBanner message={error} />}
+      <button className="button primary full" disabled={download.isPending || done} onClick={() => download.mutate(undefined)}>
+        {download.isPending ? <LoaderCircle size={17} className="spin" /> : <ArrowDownToLine size={17} />}
+        {download.isPending ? '正在准备下载…' : done ? '正在跳转…' : '下载文件'}
+      </button>
+      <p className="public-share-note"><LockKeyhole size={13} />请在有效期与下载次数内使用链接。</p>
+    </>;
+  }
+
+  function renderFolderShare(meta: PublicShareMeta) {
+    const locked = Boolean(meta.passwordRequired) && !unlocked;
+    return <>
+      <div className="public-folder-heading">
+        <div className="public-file-illustration"><Folder size={28} /></div>
+        <div><h1>{meta.fileName}</h1><p className="public-file-size">文件夹分享 · 可浏览并下载其中的文件</p></div>
+      </div>
+      <div className="public-share-meta">
+        <div><span>链接有效期</span><strong>{dateTime(meta.expiresAt)}</strong></div>
+        <div><span>剩余下载次数</span><strong>{meta.remainingDownloads ?? '不限'}</strong></div>
+      </div>
+      {passwordField}
+      {locked ? <>
+        <button className="button primary full" disabled={!password} onClick={() => { setError(''); setUnlocked(true); }}><LockKeyhole size={16} />进入文件夹</button>
+        <p className="public-share-note"><LockKeyhole size={13} />输入分享者提供的提取密码后即可浏览。</p>
+      </> : <div className="public-folder">
+        <div className="public-folder-path">
+          <Folder size={14} />
+          <button type="button" className="crumb-button" onClick={() => setCrumbs([])}>{meta.fileName}</button>
+          {crumbs.map((crumb, index) => <span key={crumb.id} className="crumb-piece"><ChevronRight size={13} /><button type="button" className="crumb-button" onClick={() => setCrumbs(crumbs.slice(0, index + 1))}>{crumb.name}</button></span>)}
+        </div>
+        {error && <ErrorBanner message={error} />}
+        {listing.isLoading ? <LoadingLine /> : listing.isError ? <ErrorBanner message={messageOf(listing.error)} /> : !listing.data?.entries.length
+          ? <EmptyState icon={Folder} title="这个文件夹是空的" description="分享者还没有在这里放入文件。" />
+          : <ul className="public-entry-list">{listing.data.entries.map((entry) => <li key={entry.id}>{entry.isFolder
+            ? <button type="button" className="public-entry folder" onClick={() => { setError(''); setCrumbs([...crumbs, { id: entry.id, name: entry.name }]); }}>
+              <span className="file-icon folder"><Folder size={17} /></span>
+              <span className="public-entry-name">{entry.name}</span>
+              <ChevronRight size={15} />
+            </button>
+            : <div className="public-entry">
+              <span className={`file-icon ${getFileKind(entry.name)}`}>{getFileIcon(entry.name)}</span>
+              <span className="public-entry-name">{entry.name}</span>
+              <span className="public-entry-size">{formatBytes(entry.sizeBytes)}</span>
+              <button type="button" className="button secondary small" disabled={download.isPending} onClick={() => { setError(''); download.mutate(entry.id); }}>
+                {download.isPending ? <LoaderCircle size={14} className="spin" /> : <ArrowDownToLine size={14} />}下载
+              </button>
+            </div>}
+          </li>)}</ul>}
+        <p className="public-share-note"><LockKeyhole size={13} />请在有效期与下载次数内使用链接。</p>
+      </div>}
+    </>;
+  }
+
+  return <div className="public-share-page">
+    <div className="public-share-header"><Link to="/" className="sidebar-brand"><div className="brand-mark"><Cloud size={21} /></div><div><strong>R2 Drive</strong></div></Link><Pill tone="success"><ShieldCheck size={12} />{isFolder ? '文件夹分享' : '文件分享'}</Pill></div>
+    <div className={`public-share-card${isFolder ? ' wide' : ''}`}>
+      {share.isLoading ? <LoadingLine /> : share.isError ? <EmptyState icon={AlertCircle} title="分享链接不可用" description={messageOf(share.error)} /> : share.data ? (isFolder ? renderFolderShare(share.data) : renderFileShare(share.data)) : null}
+    </div>
+    <div className="public-share-footer">Powered by R2 Drive <span>·</span> Cloudflare R2</div>
+  </div>;
 }
 
 function NotFoundPage() { return <div className="panel"><EmptyState icon={Search} title="页面不存在" description="这个页面可能已移动，或地址输入有误。" action={<Link to="/" className="button primary">返回总览</Link>} /></div>; }

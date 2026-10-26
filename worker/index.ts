@@ -287,7 +287,21 @@ async function handleApi(request: Request, env: Env): Promise<Response> {
     const token = path.split('/')[4];
     if (!token || !/^[A-Za-z0-9_-]{32,128}$/.test(token)) throw new HttpError(404, 'Share link is unavailable.', 'SHARE_UNAVAILABLE');
     const tokenHash = await hashShareToken(token);
+    const assertShareAccess = async (password: unknown): Promise<void> => {
+      const auth = await internalJson<{ password_salt: string | null; password_hash: string | null }>(env, `/shares/public/${tokenHash}/auth`);
+      if (auth.password_hash && (typeof password !== 'string' || !(await verifyPassword(password, auth.password_salt ?? '', auth.password_hash)))) {
+        throw new HttpError(403, 'Share password is incorrect.', 'INVALID_SHARE_PASSWORD');
+      }
+    };
     if (path === `/api/public/shares/${token}` && method === 'GET') return internalFetch(env, `/shares/public/${tokenHash}`);
+    if (path === `/api/public/shares/${token}/entries` && method === 'POST') {
+      assertSafeOrigin(request, env.APP_ORIGIN);
+      const input = await readJson<{ password?: string; parentId?: string | null }>(request);
+      await assertShareAccess(input.password);
+      const parentId = input.parentId == null ? null : requireUuid(input.parentId, 'parentId');
+      const listing = await internalJson<Record<string, unknown>>(env, `/shares/public/${tokenHash}/entries`, { method: 'POST', body: JSON.stringify({ parentId }) });
+      return json(listing);
+    }
     if (path === `/api/public/shares/${token}/content` && method === 'GET') {
       const ticket = url.searchParams.get('ticket') ?? '';
       const range = request.headers.get('range');
@@ -325,18 +339,17 @@ async function handleApi(request: Request, env: Env): Promise<Response> {
     }
     if (path === `/api/public/shares/${token}/download` && method === 'POST') {
       assertSafeOrigin(request, env.APP_ORIGIN);
-      const input = await readJson<{ password?: string }>(request);
-      const record = await internalJson<InternalShareRecord>(env, `/shares/public/${tokenHash}/record`);
-      if (record.password_hash) {
-        if (typeof input.password !== 'string' || !(await verifyPassword(input.password, record.password_salt!, record.password_hash))) throw new HttpError(403, 'Share password is incorrect.', 'INVALID_SHARE_PASSWORD');
-      }
+      const input = await readJson<{ password?: string; fileId?: string | null }>(request);
+      await assertShareAccess(input.password);
+      const requestedFileId = input.fileId == null ? null : requireUuid(input.fileId, 'fileId');
+      const record = await internalJson<InternalShareRecord>(env, `/shares/public/${tokenHash}/record${requestedFileId ? `?fileId=${encodeURIComponent(requestedFileId)}` : ''}`);
       if (record.max_downloads !== null) {
         // Limited shares use a short-lived, single-session ticket and a streaming Worker gateway.
         // A presigned URL could be reused until expiry and would not enforce the configured cap.
         const ticket = randomToken(32);
         const ticketTtl = 300;
         await internalJson(env, `/shares/public/${tokenHash}/ticket`, {
-          method: 'POST', body: JSON.stringify({ ticketHash: await hashShareToken(ticket), ttlSeconds: ticketTtl }),
+          method: 'POST', body: JSON.stringify({ ticketHash: await hashShareToken(ticket), ttlSeconds: ticketTtl, fileId: record.file_id }),
         });
         await internalJson(env, '/transfer-events', { method: 'POST', body: JSON.stringify({ id: randomId(), type: 'download', fileId: record.file_id, fileName: record.file_name, status: 'started', sizeBytes: record.size_bytes, createdAt: Date.now() }) });
         return json({ url: `${url.origin}/api/public/shares/${token}/content?ticket=${encodeURIComponent(ticket)}`, expiresIn: ticketTtl, fileName: record.file_name, streamed: true });
@@ -346,7 +359,7 @@ async function handleApi(request: Request, env: Env): Promise<Response> {
       const client = await guardedClientForAccount(env, account);
       const ttl = integerEnv(env.DOWNLOAD_URL_TTL_SECONDS, 300);
       const downloadUrl = await presignGet(client, bucket.name, record.object_key, ttl, contentDispositionFilename(record.file_name));
-      await internalJson(env, `/shares/public/${tokenHash}/consume`, { method: 'POST', body: '{}' });
+      await internalJson(env, `/shares/public/${tokenHash}/consume`, { method: 'POST', body: JSON.stringify({ fileId: record.file_id }) });
       await internalJson(env, '/transfer-events', { method: 'POST', body: JSON.stringify({ id: randomId(), type: 'download', fileId: record.file_id, fileName: record.file_name, status: 'started', sizeBytes: record.size_bytes, createdAt: Date.now() }) });
       return json({ url: downloadUrl, expiresIn: ttl, fileName: record.file_name, streamed: false });
     }

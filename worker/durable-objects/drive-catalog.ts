@@ -29,6 +29,14 @@ interface FolderSummaryRow extends Record<string, SqlStorageValue> {
 interface CategoryCountRow extends Record<string, SqlStorageValue> {
   name: string; content_type: string; is_folder: number;
 }
+interface ShareRootRow extends Record<string, SqlStorageValue> {
+  id: string; file_id: string; token_hash: string; password_salt: string | null; password_hash: string | null;
+  expires_at: number | null; max_downloads: number | null; downloads: number; revoked_at: number | null;
+  file_name: string; size_bytes: number; content_type: string; file_status: string; is_folder: number;
+  deleted_at: number | null;
+}
+const SHARE_ROOT_SQL = `SELECT s.*, f.name AS file_name, f.bucket_id, f.object_key, f.size_bytes, f.content_type, f.status AS file_status, f.is_folder, f.deleted_at
+  FROM shares s JOIN files f ON f.id = s.file_id WHERE s.token_hash = ?`;
 
 const SCHEMA = [
   `CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)`,
@@ -88,7 +96,7 @@ const SCHEMA = [
   `CREATE INDEX IF NOT EXISTS idx_shares_file ON shares(file_id)`,
   `CREATE TABLE IF NOT EXISTS share_tickets (
     token_hash TEXT PRIMARY KEY, share_id TEXT NOT NULL REFERENCES shares(id) ON DELETE CASCADE,
-    expires_at INTEGER NOT NULL, used_at INTEGER, created_at INTEGER NOT NULL
+    file_id TEXT, expires_at INTEGER NOT NULL, used_at INTEGER, created_at INTEGER NOT NULL
   )`,
   `CREATE INDEX IF NOT EXISTS idx_share_tickets_expiry ON share_tickets(expires_at, used_at)`,
   `CREATE TABLE IF NOT EXISTS transfer_events (
@@ -139,6 +147,7 @@ export class DriveCatalog {
     // Keep these additive migrations safe for upgrades from earlier project versions.
     this.ensureColumn('files', 'deleted_at', 'INTEGER');
     this.ensureColumn('shares', 'token_ciphertext', 'TEXT');
+    this.ensureColumn('share_tickets', 'file_id', 'TEXT');
     this.ensureColumn('accounts', 'analytics_token_ciphertext', 'TEXT');
     this.ensureColumn('accounts', 'usage_cycle_day', 'INTEGER NOT NULL DEFAULT 1');
     this.ensureDefaultFolders();
@@ -240,11 +249,13 @@ export class DriveCatalog {
       if (path === '/shares' && request.method === 'GET') return this.listShares();
       if (path === '/shares' && request.method === 'POST') return this.createShare(await readJson<Record<string, unknown>>(request));
       if (path.startsWith('/shares/') && path.endsWith('/revoke') && request.method === 'POST') return this.revokeShare(path.split('/')[2]);
-      if (path.startsWith('/shares/public/') && path.endsWith('/record') && request.method === 'GET') return this.getPublicShareRecord(path.split('/')[3]);
-      if (path.startsWith('/shares/public/') && path.endsWith('/ticket') && request.method === 'POST') return this.createShareTicket(path.split('/')[3], await readJson<{ ticketHash: string; ttlSeconds?: number }>(request));
+      if (path.startsWith('/shares/public/') && path.endsWith('/auth') && request.method === 'GET') return this.getPublicShareAuth(path.split('/')[3]);
+      if (path.startsWith('/shares/public/') && path.endsWith('/entries') && request.method === 'POST') return this.getPublicShareEntries(path.split('/')[3], await readJson<{ parentId?: string | null }>(request));
+      if (path.startsWith('/shares/public/') && path.endsWith('/record') && request.method === 'GET') return this.getPublicShareRecord(path.split('/')[3], url.searchParams.get('fileId'));
+      if (path.startsWith('/shares/public/') && path.endsWith('/ticket') && request.method === 'POST') return this.createShareTicket(path.split('/')[3], await readJson<{ ticketHash: string; ttlSeconds?: number; fileId?: string | null }>(request));
       if (path.startsWith('/shares/public/') && path.endsWith('/redeem') && request.method === 'POST') return this.redeemShareTicket(path.split('/')[3], await readJson<{ ticketHash: string }>(request));
       if (path.startsWith('/shares/public/') && request.method === 'GET') return this.getPublicShare(path.split('/')[3]);
-      if (path.startsWith('/shares/public/') && path.endsWith('/consume') && request.method === 'POST') return this.consumeShare(path.split('/')[3]);
+      if (path.startsWith('/shares/public/') && path.endsWith('/consume') && request.method === 'POST') return this.consumeShare(path.split('/')[3], await readJson<{ fileId?: string | null }>(request).catch(() => ({})));
       if (path === '/jobs' && request.method === 'GET') return this.listJobs();
       if (path === '/jobs' && request.method === 'POST') return this.createJob(await readJson<Record<string, unknown>>(request));
       if (path === '/jobs/history' && request.method === 'DELETE') return this.clearJobHistory();
@@ -1062,13 +1073,14 @@ export class DriveCatalog {
   }
 
   private listShares(): Response {
-    const rows = this.sql.exec(`SELECT s.id, s.file_id, s.token_ciphertext, f.name AS file_name, s.expires_at, s.max_downloads, s.downloads, s.created_at, s.revoked_at, (s.password_hash IS NOT NULL) AS password_protected FROM shares s JOIN files f ON f.id = s.file_id ORDER BY s.created_at DESC LIMIT 300`).toArray();
+    const rows = this.sql.exec(`SELECT s.id, s.file_id, s.token_ciphertext, f.name AS file_name, f.is_folder, s.expires_at, s.max_downloads, s.downloads, s.created_at, s.revoked_at, (s.password_hash IS NOT NULL) AS password_protected FROM shares s JOIN files f ON f.id = s.file_id ORDER BY s.created_at DESC LIMIT 300`).toArray();
     return json(rows.map((row) => ({ ...row, password_protected: Boolean(row.password_protected) })));
   }
 
   private createShare(input: Record<string, unknown>): Response {
     const fileId = String(input.fileId ?? '');
-    const file = one(this.sql.exec<FileRow>('SELECT * FROM files WHERE id = ? AND is_folder = 0 AND status = ? AND deleted_at IS NULL', fileId, 'ready'));
+    // Folders can be shared too; visitors browse the folder tree and download files inside it.
+    const file = one(this.sql.exec<FileRow>('SELECT * FROM files WHERE id = ? AND status = ? AND deleted_at IS NULL', fileId, 'ready'));
     if (!file) throw new HttpError(404, 'File not found.', 'FILE_NOT_FOUND');
     const expiresAt = input.expiresAt === null || input.expiresAt === undefined ? null : Number(input.expiresAt);
     const maxDownloads = input.maxDownloads === null || input.maxDownloads === undefined ? null : Number(input.maxDownloads);
@@ -1077,7 +1089,7 @@ export class DriveCatalog {
     this.sql.exec('INSERT INTO shares(id, file_id, token_hash, token_ciphertext, password_salt, password_hash, expires_at, max_downloads, downloads, created_at) VALUES(?, ?, ?, ?, ?, ?, ?, ?, 0, ?)',
       String(input.id), fileId, String(input.tokenHash), input.tokenCiphertext ? String(input.tokenCiphertext) : null, input.passwordSalt ? String(input.passwordSalt) : null,
       input.passwordHash ? String(input.passwordHash) : null, expiresAt, maxDownloads, Date.now());
-    return json({ id: input.id, fileId, fileName: file.name, expiresAt, maxDownloads }, { status: 201 });
+    return json({ id: input.id, fileId, fileName: file.name, isFolder: Boolean(file.is_folder), expiresAt, maxDownloads }, { status: 201 });
   }
 
   private revokeShare(id: string): Response {
@@ -1085,36 +1097,94 @@ export class DriveCatalog {
     return json({ ok: true });
   }
 
+  private shareUnavailable(row: ShareRootRow | undefined): boolean {
+    return !row || row.revoked_at != null || (row.expires_at !== null && Number(row.expires_at) <= Date.now())
+      || (row.max_downloads !== null && Number(row.downloads) >= Number(row.max_downloads))
+      || row.deleted_at != null || row.file_status !== 'ready';
+  }
+
+  private getShareRoot(tokenHash: string): ShareRootRow | undefined {
+    return one(this.sql.exec<ShareRootRow>(SHARE_ROOT_SQL, tokenHash));
+  }
+
+  /** Resolve an item, ensuring every ancestor up to the shared root is still live. */
+  private shareEntryWithin(rootId: string, entryId: string): FileRow | undefined {
+    const entry = one(this.sql.exec<FileRow>('SELECT * FROM files WHERE id = ?', entryId));
+    let node = entry;
+    for (let depth = 0; node && depth < 128; depth++) {
+      if (node.deleted_at != null) return undefined;
+      if (node.id === rootId) return entry;
+      node = node.parent_id ? one(this.sql.exec<FileRow>('SELECT * FROM files WHERE id = ?', node.parent_id)) : undefined;
+    }
+    return undefined;
+  }
+
   private getPublicShare(tokenHash: string): Response {
-    const row = one(this.sql.exec(`SELECT s.*, f.name AS file_name, f.size_bytes, f.content_type, f.status AS file_status, f.is_folder, f.deleted_at FROM shares s JOIN files f ON f.id=s.file_id WHERE s.token_hash = ?`, tokenHash)) as (Record<string, unknown> & { expires_at: number | null; revoked_at: number | null; max_downloads: number | null; downloads: number; password_hash: string | null; file_status: string; is_folder: number; deleted_at?: number | null }) | undefined;
-    if (!row || row.revoked_at || (row.expires_at && Number(row.expires_at) <= Date.now()) || (row.max_downloads !== null && Number(row.downloads) >= Number(row.max_downloads)) || row.file_status !== 'ready' || row.is_folder || row.deleted_at != null) throw new HttpError(404, 'Share link is unavailable.', 'SHARE_UNAVAILABLE');
-    return json({ id: row.id, fileName: row.file_name, sizeBytes: Number(row.size_bytes), contentType: row.content_type, passwordRequired: Boolean(row.password_hash), expiresAt: row.expires_at, remainingDownloads: row.max_downloads === null ? null : Number(row.max_downloads) - Number(row.downloads) });
+    const row = this.getShareRoot(tokenHash);
+    if (this.shareUnavailable(row) || !row) throw new HttpError(404, 'Share link is unavailable.', 'SHARE_UNAVAILABLE');
+    return json({
+      id: row.id, fileName: row.file_name, sizeBytes: Number(row.size_bytes), contentType: row.content_type,
+      isFolder: Boolean(row.is_folder), passwordRequired: Boolean(row.password_hash), expiresAt: row.expires_at,
+      remainingDownloads: row.max_downloads === null ? null : Number(row.max_downloads) - Number(row.downloads),
+    });
   }
 
-  private getPublicShareRecord(tokenHash: string): Response {
-    const row = one(this.sql.exec(`SELECT s.id,s.file_id,s.token_hash,s.password_salt,s.password_hash,s.expires_at,s.max_downloads,s.downloads,s.created_at,s.revoked_at,
-      f.name AS file_name,f.bucket_id,f.object_key,f.size_bytes,f.content_type,f.status AS file_status,f.is_folder,f.deleted_at
-      FROM shares s JOIN files f ON f.id=s.file_id WHERE s.token_hash=?`, tokenHash)) as (Record<string, unknown> & { expires_at: number | null; revoked_at: number | null; max_downloads: number | null; downloads: number; file_status: string; is_folder: number; deleted_at?: number | null }) | undefined;
-    if (!row || row.revoked_at || (row.expires_at && Number(row.expires_at) <= Date.now()) || (row.max_downloads !== null && Number(row.downloads) >= Number(row.max_downloads)) || row.file_status !== 'ready' || row.is_folder || row.deleted_at != null) throw new HttpError(404, 'Share link is unavailable.', 'SHARE_UNAVAILABLE');
-    return json(row);
+  private getPublicShareAuth(tokenHash: string): Response {
+    const row = this.getShareRoot(tokenHash);
+    if (this.shareUnavailable(row) || !row) throw new HttpError(404, 'Share link is unavailable.', 'SHARE_UNAVAILABLE');
+    return json({ id: row.id, password_salt: row.password_salt, password_hash: row.password_hash });
   }
 
-  private createShareTicket(tokenHash: string, input: { ticketHash: string; ttlSeconds?: number }): Response {
+  private getPublicShareEntries(tokenHash: string, input: { parentId?: string | null }): Response {
+    const share = this.getShareRoot(tokenHash);
+    if (this.shareUnavailable(share) || !share) throw new HttpError(404, 'Share link is unavailable.', 'SHARE_UNAVAILABLE');
+    if (!share.is_folder) throw new HttpError(400, 'This share is not a folder.', 'SHARE_NOT_FOLDER');
+    const folderId = input.parentId ? String(input.parentId) : share.file_id;
+    const folder = this.shareEntryWithin(share.file_id, folderId);
+    if (!folder || !folder.is_folder || folder.status !== 'ready') throw new HttpError(404, 'Folder not found.', 'FOLDER_NOT_FOUND');
+    const rows = this.sql.exec<FileRow>(
+      "SELECT * FROM files WHERE parent_id = ? AND deleted_at IS NULL AND status = 'ready' ORDER BY is_folder DESC, name COLLATE NOCASE ASC", folder.id,
+    ).toArray();
+    const isRoot = folder.id === share.file_id;
+    return json({
+      folder: { id: folder.id, name: isRoot ? share.file_name : folder.name, parentId: isRoot ? null : folder.parent_id, isRoot },
+      entries: rows.map((row) => ({ id: row.id, name: row.name, isFolder: Boolean(row.is_folder), sizeBytes: Number(row.size_bytes), contentType: row.content_type, updatedAt: Number(row.updated_at) })),
+    });
+  }
+
+  private getPublicShareRecord(tokenHash: string, fileId?: string | null): Response {
+    const share = this.getShareRoot(tokenHash);
+    if (this.shareUnavailable(share) || !share) throw new HttpError(404, 'Share link is unavailable.', 'SHARE_UNAVAILABLE');
+    if (!share.is_folder) {
+      if (fileId && fileId !== share.file_id) throw new HttpError(404, 'File not found in this share.', 'FILE_NOT_FOUND');
+      return json(share);
+    }
+    if (!fileId) throw new HttpError(400, 'A fileId is required for folder shares.', 'VALIDATION_ERROR');
+    const file = this.shareEntryWithin(share.file_id, fileId);
+    if (!file || file.is_folder || file.status !== 'ready') throw new HttpError(404, 'File not found in this share.', 'FILE_NOT_FOUND');
+    return json({
+      ...share, file_id: file.id, file_name: file.name, bucket_id: file.bucket_id, object_key: file.object_key,
+      size_bytes: Number(file.size_bytes), content_type: file.content_type, is_folder: 0,
+    });
+  }
+
+  private createShareTicket(tokenHash: string, input: { ticketHash: string; ttlSeconds?: number; fileId?: string | null }): Response {
     if (!/^[A-Za-z0-9_-]{32,128}$/.test(input.ticketHash)) throw new HttpError(400, 'Invalid download ticket.', 'INVALID_TICKET');
     const ttl = Number.isSafeInteger(input.ttlSeconds) ? Math.min(300, Math.max(30, Number(input.ttlSeconds))) : 120;
     let ticketId = '';
     this.ctx.storage.transactionSync(() => {
-      const row = one(this.sql.exec<{ id: string; max_downloads: number | null; downloads: number; expires_at: number | null; revoked_at: number | null; file_status: string; is_folder: number; deleted_at?: number | null }>(
-        `SELECT s.id,s.max_downloads,s.downloads,s.expires_at,s.revoked_at,f.status AS file_status,f.is_folder,f.deleted_at
-         FROM shares s JOIN files f ON f.id=s.file_id WHERE s.token_hash=?`, tokenHash,
-      ));
-      if (!row || row.revoked_at || (row.expires_at && Number(row.expires_at) <= Date.now()) || row.file_status !== 'ready' || row.is_folder || row.deleted_at != null || row.max_downloads === null || Number(row.downloads) >= Number(row.max_downloads)) {
-        throw new HttpError(404, 'Share link is unavailable.', 'SHARE_UNAVAILABLE');
+      const share = this.getShareRoot(tokenHash);
+      if (this.shareUnavailable(share) || !share || share.max_downloads === null) throw new HttpError(404, 'Share link is unavailable.', 'SHARE_UNAVAILABLE');
+      let targetFileId = share.file_id;
+      if (share.is_folder) {
+        const file = input.fileId ? this.shareEntryWithin(share.file_id, String(input.fileId)) : undefined;
+        if (!file || file.is_folder || file.status !== 'ready') throw new HttpError(404, 'File not found in this share.', 'FILE_NOT_FOUND');
+        targetFileId = file.id;
       }
       const now = Date.now();
       this.sql.exec('DELETE FROM share_tickets WHERE expires_at <= ? OR (used_at IS NOT NULL AND used_at < ?)', now, now - 10 * 60_000);
-      this.sql.exec('INSERT INTO share_tickets(token_hash,share_id,expires_at,used_at,created_at) VALUES(?,?,?,NULL,?)', input.ticketHash, row.id, now + ttl * 1000, now);
-      ticketId = row.id;
+      this.sql.exec('INSERT INTO share_tickets(token_hash,share_id,file_id,expires_at,used_at,created_at) VALUES(?,?,?,?,NULL,?)', input.ticketHash, share.id, targetFileId, now + ttl * 1000, now);
+      ticketId = share.id;
     });
     return json({ ok: true, shareId: ticketId, expiresIn: ttl }, { status: 201 });
   }
@@ -1126,16 +1196,22 @@ export class DriveCatalog {
         ticket_expires_at: number; used_at: number | null; share_id: string; expires_at: number | null;
         revoked_at: number | null; max_downloads: number | null; downloads: number; file_status: string;
         is_folder: number; deleted_at: number | null; bucket_id: string | null; object_key: string | null; size_bytes: number; content_type: string; file_name: string;
+        share_root_id: string; ticket_file_id: string | null;
       }>(
         `SELECT t.token_hash AS ticket_hash,t.expires_at AS ticket_expires_at,t.used_at,t.share_id,
-          s.expires_at,s.revoked_at,s.max_downloads,s.downloads,s.token_hash AS share_token_hash,
+          s.expires_at,s.revoked_at,s.max_downloads,s.downloads,s.token_hash AS share_token_hash,s.file_id AS share_root_id,
+          t.file_id AS ticket_file_id,
           f.status AS file_status,f.is_folder,f.deleted_at,f.bucket_id,f.object_key,f.size_bytes,f.content_type,f.name AS file_name
-         FROM share_tickets t JOIN shares s ON s.id=t.share_id JOIN files f ON f.id=s.file_id
+         FROM share_tickets t JOIN shares s ON s.id=t.share_id JOIN files f ON f.id=COALESCE(t.file_id, s.file_id)
          WHERE t.token_hash=? AND s.token_hash=?`, input.ticketHash, tokenHash,
       ));
       if (!row || Number(row.ticket_expires_at) <= Date.now() || row.revoked_at ||
           (row.expires_at && Number(row.expires_at) <= Date.now()) || (row.file_status !== 'ready' && !(row.file_status === 'migrating' && row.used_at !== null)) || (row.used_at !== null && !input.isRange) || row.is_folder || row.deleted_at != null ||
           row.max_downloads === null || (row.used_at === null && Number(row.downloads) >= Number(row.max_downloads)) || !row.bucket_id || !row.object_key) {
+        throw new HttpError(404, 'Download ticket is invalid, expired, already used, or no longer available.', 'TICKET_UNAVAILABLE');
+      }
+      // The shared folder may have been trashed or the file moved out after the ticket was issued.
+      if (row.ticket_file_id && !this.shareEntryWithin(row.share_root_id, row.ticket_file_id)) {
         throw new HttpError(404, 'Download ticket is invalid, expired, already used, or no longer available.', 'TICKET_UNAVAILABLE');
       }
       // Reuse is allowed for Range requests belonging to the same short-lived download session;
@@ -1152,15 +1228,19 @@ export class DriveCatalog {
     return json(result ?? {});
   }
 
-  private consumeShare(tokenHash: string): Response {
+  private consumeShare(tokenHash: string, input: { fileId?: string | null }): Response {
     let fileId = '';
     this.ctx.storage.transactionSync(() => {
-      const row = one(this.sql.exec<{ file_id: string; expires_at: number | null; revoked_at: number | null; max_downloads: number | null; downloads: number; file_status: string; is_folder: number; deleted_at: number | null }>(
-        `SELECT s.file_id,s.expires_at,s.revoked_at,s.max_downloads,s.downloads,f.status AS file_status,f.is_folder,f.deleted_at
-         FROM shares s JOIN files f ON f.id=s.file_id WHERE s.token_hash=?`, tokenHash,
-      ));
-      if (!row || row.revoked_at || (row.expires_at && Number(row.expires_at) <= Date.now()) || (row.max_downloads !== null && Number(row.downloads) >= Number(row.max_downloads)) || row.file_status !== 'ready' || row.is_folder || row.deleted_at != null) throw new HttpError(404, 'Share link is unavailable.', 'SHARE_UNAVAILABLE');
-      fileId = row.file_id;
+      const share = this.getShareRoot(tokenHash);
+      if (this.shareUnavailable(share) || !share) throw new HttpError(404, 'Share link is unavailable.', 'SHARE_UNAVAILABLE');
+      if (share.is_folder) {
+        const file = input.fileId ? this.shareEntryWithin(share.file_id, String(input.fileId)) : undefined;
+        if (!file || file.is_folder || file.status !== 'ready') throw new HttpError(404, 'File not found in this share.', 'FILE_NOT_FOUND');
+        fileId = file.id;
+      } else {
+        if (input.fileId && String(input.fileId) !== share.file_id) throw new HttpError(404, 'File not found in this share.', 'FILE_NOT_FOUND');
+        fileId = share.file_id;
+      }
       this.sql.exec('UPDATE shares SET downloads = downloads + 1 WHERE token_hash = ?', tokenHash);
     });
     return json({ fileId });
