@@ -5,6 +5,15 @@ export type FileCategory = 'all' | 'folder' | 'image' | 'document' | 'video' | '
 export type FileKind = 'image' | 'video' | 'audio' | 'archive' | 'document' | 'file';
 export type FileCategoryCounts = Record<FileCategory, number>;
 
+// Content categories can be listed across the whole drive. Folders ("folder") and
+// the unfiltered view ("all") stay scoped to the folder the user is browsing.
+export const RECURSIVE_FILE_CATEGORIES = ['image', 'document', 'video', 'audio', 'archive', 'other'] as const;
+export type RecursiveFileCategory = (typeof RECURSIVE_FILE_CATEGORIES)[number];
+
+export function isRecursiveFileCategory(value: unknown): value is RecursiveFileCategory {
+  return typeof value === 'string' && (RECURSIVE_FILE_CATEGORIES as readonly string[]).includes(value);
+}
+
 const EXTENSIONS: Record<Exclude<FileKind, 'file'>, string[]> = {
   image: ['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg', 'avif', 'bmp', 'tif', 'tiff', 'heic'],
   video: ['mp4', 'm4v', 'mov', 'webm', 'ogv', 'mkv', 'avi', 'mpeg', 'mpg', '3gp'],

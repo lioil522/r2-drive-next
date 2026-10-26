@@ -10,7 +10,7 @@ import {
 } from 'lucide-react';
 import type { AccountSummary, BucketSummary, FileItem, JobSummary, UploadSession } from '../../packages/contracts/api';
 import { formatBytes } from '../../packages/contracts/api';
-import { emptyFileCategoryCounts, fileCategoryOf, fileKindOf, type FileCategory, type FileCategoryCounts } from '../../packages/contracts/file-category';
+import { emptyFileCategoryCounts, fileCategoryOf, fileKindOf, isRecursiveFileCategory, type FileCategory, type FileCategoryCounts } from '../../packages/contracts/file-category';
 import { api, jsonBody, xhrPut } from './api';
 import FilePreview from './preview/FilePreview';
 import { getPreviewKind, previewContentType } from './preview/utils';
@@ -345,9 +345,18 @@ function FilesPage() {
   const buckets = useQuery({ queryKey: ['buckets'], queryFn: () => api<BucketSummary[]>('/buckets') });
   const folders = useQuery({ queryKey: ['folders'], queryFn: () => api<FileItem[]>('/folders') });
   const uploads = useQuery({ queryKey: ['uploads'], queryFn: () => api<UploadSession[]>('/uploads'), refetchInterval: uploadBusy ? 2000 : false });
-  const filtered = useMemo(() => (files.data ?? []).filter((file) =>
+  // At the drive root a content category spans every folder, while a folder scope
+  // keeps listing only its direct children.
+  const recursiveCategory = !parentId && isRecursiveFileCategory(category) ? category : null;
+  const categoryFiles = useQuery({
+    queryKey: ['files', 'category', recursiveCategory],
+    queryFn: () => api<FileItem[]>(`/files/category?type=${encodeURIComponent(recursiveCategory ?? '')}`),
+    enabled: recursiveCategory !== null,
+  });
+  const listed = recursiveCategory ? categoryFiles : files;
+  const filtered = useMemo(() => (listed.data ?? []).filter((file) =>
     file.name.toLowerCase().includes(search.toLowerCase()) && (category === 'all' || getFileCategory(file) === category)
-  ).sort((a, b) => Number(b.isFolder) - Number(a.isFolder) || (sort === 'name' ? a.name.localeCompare(b.name, 'zh-CN', { numeric: true }) : sort === 'size' ? b.sizeBytes - a.sizeBytes : b.updatedAt - a.updatedAt)), [files.data, search, category, sort]);
+  ).sort((a, b) => Number(b.isFolder) - Number(a.isFolder) || (sort === 'name' ? a.name.localeCompare(b.name, 'zh-CN', { numeric: true }) : sort === 'size' ? b.sizeBytes - a.sizeBytes : b.updatedAt - a.updatedAt)), [listed.data, search, category, sort]);
   // At the root the cards count every live file in the drive; inside a folder they
   // count only that folder's direct items.
   const counts = useQuery({ queryKey: ['file-counts', parentId], queryFn: () => api<FileCategoryCounts>(`/files/category-counts${parentId ? `?parentId=${encodeURIComponent(parentId)}` : ''}`) });
@@ -541,17 +550,17 @@ function FilesPage() {
     {error && <ErrorBanner message={error} />}
     {notice && <div className="success-inline file-success-notice"><CheckCircle2 size={15} /><span>{notice}</span><button type="button" className="icon-button" title="关闭提示" onClick={() => setNotice('')}><X size={14} /></button></div>}
     <div className="file-type-grid">{([{ id: 'image', icon: FileImage, label: '图片' }, { id: 'document', icon: FileText, label: '文档' }, { id: 'video', icon: FileVideo, label: '视频' }, { id: 'audio', icon: FileAudio, label: '音频' }] as const).map(({ id, icon: Icon, label }) => <button key={id} className={`file-type-card ${id} ${category === id ? 'active' : ''}`} aria-pressed={category === id} onClick={() => setCategory(category === id ? 'all' : id)}><div className={`file-icon ${id}`}><Icon size={24} strokeWidth={1.6} /></div><div><strong>{label}<span>{counts.data ? categoryCounts[id] : '—'}</span></strong></div><ChevronRight size={16} /></button>)}</div>
-    <div className="file-toolbar"><div className="breadcrumbs file-crumbs"><Folder size={17} /><button className="crumb-button" onClick={() => setCrumbs([{ id: null, name: '全部文件' }])}>全部文件</button>{crumbs.slice(1).map((crumb, i) => <span key={crumb.id ?? 'root'} className="crumb-piece"><ChevronRight size={14} /><button className="crumb-button" onClick={() => setCrumbs(crumbs.slice(0, i + 2))}>{crumb.name}</button></span>)}</div><div className="search-box"><Search size={17} /><input ref={searchInput} aria-label="搜索当前目录" placeholder="搜索当前目录…" value={search} onChange={(e) => setSearch(e.target.value)} />{search ? <button className="icon-button" aria-label="清空搜索" onClick={() => setSearch('')}><X size={14} /></button> : <kbd>/</kbd>}</div></div>
+    <div className="file-toolbar"><div className="breadcrumbs file-crumbs"><Folder size={17} /><button className="crumb-button" onClick={() => setCrumbs([{ id: null, name: '全部文件' }])}>全部文件</button>{crumbs.slice(1).map((crumb, i) => <span key={crumb.id ?? 'root'} className="crumb-piece"><ChevronRight size={14} /><button className="crumb-button" onClick={() => setCrumbs(crumbs.slice(0, i + 2))}>{crumb.name}</button></span>)}</div><div className="search-box"><Search size={17} /><input ref={searchInput} aria-label={recursiveCategory ? '搜索全盘此类文件' : '搜索当前目录'} placeholder={recursiveCategory ? '搜索全盘此类文件…' : '搜索当前目录…'} value={search} onChange={(e) => setSearch(e.target.value)} />{search ? <button className="icon-button" aria-label="清空搜索" onClick={() => setSearch('')}><X size={14} /></button> : <kbd>/</kbd>}</div></div>
     <div className="file-category-bar" role="group" aria-label="按文件类型筛选">
       <div className="file-category-options">{FILE_CATEGORIES.map((item) => <button key={item.id} type="button" className={`file-category-chip ${category === item.id ? 'active' : ''}`} aria-pressed={category === item.id} onClick={() => setCategory(item.id)}><span>{item.label}</span><small>{counts.data ? categoryCounts[item.id] : '—'}</small></button>)}</div>
-      <span className="file-category-hint">{filtered.length} 个项目</span>
+      <span className="file-category-hint">{recursiveCategory ? `全盘 ${filtered.length} 个项目` : `${filtered.length} 个项目`}</span>
     </div>
     {selectedIds.length > 0 && <div className="bulk-toolbar"><span>已选择 <strong>{selectedIds.length}</strong> 项</span><button className="button secondary small" onClick={() => { const chosen = filtered.filter((file) => selectedIds.includes(file.id)); setMovingToFolder(chosen); }}><Move size={14} />移动到文件夹</button><button className="button danger small" onClick={() => { const chosen = filtered.filter((file) => selectedIds.includes(file.id)); if (chosen.length) setDeletingItems(chosen); }} disabled={deleteChoiceMutation.isPending}><Trash2 size={14} />删除所选</button><button className="button ghost small" onClick={() => setSelectedIds([])}>取消选择</button></div>}
     {uploadProgress && shownUpload && <div className="upload-progress-panel"><div className="upload-progress-icon"><UploadCloud size={18} /></div><div className="upload-progress-body"><div className="upload-progress-top"><strong>{activeBatch ? `正在上传 ${activeBatch.index}/${activeBatch.count} 个文件` : uploadProgress.name}</strong><span title={activeBatch ? `${uploadProgress.name} · ${uploadProgress.status}` : uploadProgress.status}>{activeBatch ? `${uploadProgress.name} · ${uploadProgress.status}` : uploadProgress.status}</span></div><div className="progress-track"><span style={{ width: `${percent(shownUpload.loaded, shownUpload.total)}%` }} /></div><div className="upload-progress-bottom"><span>{formatBytes(shownUpload.loaded)} / {formatBytes(shownUpload.total)}</span><span>{Math.round(percent(shownUpload.loaded, shownUpload.total))}%</span></div></div>{uploadAbortController.current ? <button type="button" className="button secondary small" onClick={() => uploadAbortController.current?.abort()}>暂停</button> : uploadBusy && uploadProgress.strategy === 'single' ? <span className="upload-pause-hint">普通上传不支持暂停</span> : null}</div>}
     {pendingUploads.length > 0 && <div className="pending-upload-list">{pendingUploads.map((upload) => <div className="pending-upload" key={upload.id}><div className="pending-upload-icon"><File size={16} /></div><div className="pending-upload-meta"><strong>{upload.name}</strong><span>{formatBytes(upload.sizeBytes)} · {upload.strategy === 'multipart' ? '支持断点续传' : '普通上传'} · {upload.status}</span></div><div className="pending-actions">{upload.strategy === 'multipart' && ['uploading', 'verifying'].includes(upload.status) && <button className="button secondary small" onClick={() => { setResumeId(upload.id); resumeInput.current?.click(); }}>{upload.status === 'verifying' ? '恢复提交' : '选择文件续传'}</button>}<button className="icon-button danger-hover" title="取消上传" onClick={() => abortMutation.mutate(upload.id)}><X size={16} /></button></div></div>)}</div>}
     <section className="panel file-panel">
-      <div className="panel-heading"><div><div className="panel-title">{crumbs[crumbs.length - 1].name}<span className="count-chip">{filtered.length}</span></div><div className="panel-subtitle">让每一份文件，都有迹可循</div></div><div className="file-view-controls"><select aria-label="文件排序方式" value={sort} onChange={(event) => setSort(event.target.value as FileSort)}><option value="updated">最近更新</option><option value="name">名称 A–Z</option><option value="size">大小优先</option></select><div className="view-switch" role="group" aria-label="文件视图"><button className={view === 'list' ? 'active' : ''} aria-label="列表视图" aria-pressed={view === 'list'} onClick={() => setView('list')}><List size={17} /></button><button className={view === 'grid' ? 'active' : ''} aria-label="网格视图" aria-pressed={view === 'grid'} onClick={() => setView('grid')}><LayoutGrid size={16} /></button></div><RefreshButton label="刷新文件" compact onRefresh={() => ensureQueriesRefreshed([files.refetch(), uploads.refetch(), folders.refetch()])} /></div></div>
-      {files.isLoading ? <LoadingLine /> : files.isError ? <ErrorBanner message={messageOf(files.error)} /> : !filtered.length ? <EmptyState icon={search ? Search : category === 'all' ? Folder : File} title={search ? '没有匹配的文件' : category !== 'all' ? `没有${FILE_CATEGORIES.find((item) => item.id === category)?.label ?? ''}项目` : '为这个空间，添加第一份珍藏'} description={search ? '换个关键词试试，或清空搜索条件。' : category !== 'all' ? '当前目录暂无此类文件，试试其他分类。' : '上传文件，或新建文件夹，开始整理你的云端空间。'} action={!search && category === 'all' ? <button className="button primary small" disabled={uploadBusy} onClick={() => fileInput.current?.click()}><UploadCloud size={15} />上传第一个文件</button> : <button className="button secondary small" onClick={() => { setSearch(''); setCategory('all'); }}>查看全部文件</button>} /> : <FileCollection files={filtered} buckets={buckets.data ?? []} view={view} selectedIds={selectedIds} onSelection={setSelectedIds} onOpen={(file) => file.isFolder ? setCrumbs([...crumbs, { id: file.id, name: file.name }]) : setPreviewFile(file)} renderActions={fileActions} />}
+      <div className="panel-heading"><div><div className="panel-title">{crumbs[crumbs.length - 1].name}<span className="count-chip">{filtered.length}</span></div><div className="panel-subtitle">让每一份文件，都有迹可循</div></div><div className="file-view-controls"><select aria-label="文件排序方式" value={sort} onChange={(event) => setSort(event.target.value as FileSort)}><option value="updated">最近更新</option><option value="name">名称 A–Z</option><option value="size">大小优先</option></select><div className="view-switch" role="group" aria-label="文件视图"><button className={view === 'list' ? 'active' : ''} aria-label="列表视图" aria-pressed={view === 'list'} onClick={() => setView('list')}><List size={17} /></button><button className={view === 'grid' ? 'active' : ''} aria-label="网格视图" aria-pressed={view === 'grid'} onClick={() => setView('grid')}><LayoutGrid size={16} /></button></div><RefreshButton label="刷新文件" compact onRefresh={() => ensureQueriesRefreshed([listed.refetch(), uploads.refetch(), folders.refetch()])} /></div></div>
+      {listed.isLoading ? <LoadingLine /> : listed.isError ? <ErrorBanner message={messageOf(listed.error)} /> : !filtered.length ? <EmptyState icon={search ? Search : category === 'all' ? Folder : File} title={search ? '没有匹配的文件' : category !== 'all' ? `没有${FILE_CATEGORIES.find((item) => item.id === category)?.label ?? ''}项目` : '为这个空间，添加第一份珍藏'} description={search ? '换个关键词试试，或清空搜索条件。' : category !== 'all' ? (recursiveCategory ? '网盘里暂无此类文件，试试其他分类。' : '当前目录暂无此类文件，试试其他分类。') : '上传文件，或新建文件夹，开始整理你的云端空间。'} action={!search && category === 'all' ? <button className="button primary small" disabled={uploadBusy} onClick={() => fileInput.current?.click()}><UploadCloud size={15} />上传第一个文件</button> : <button className="button secondary small" onClick={() => { setSearch(''); setCategory('all'); }}>查看全部文件</button>} /> : <FileCollection files={filtered} buckets={buckets.data ?? []} folders={folders.data ?? []} showFolderPath={recursiveCategory !== null} view={view} selectedIds={selectedIds} onSelection={setSelectedIds} onOpen={(file) => file.isFolder ? setCrumbs([...crumbs, { id: file.id, name: file.name }]) : setPreviewFile(file)} renderActions={fileActions} />}
       {filtered.length > 0 && <div className="file-list-footer"><span>{selectedIds.length ? `已选择 ${selectedIds.length} 项` : `共 ${filtered.length} 个项目`}</span></div>}
     </section>
     {folderDialog && <Modal title="新建文件夹" onClose={() => setFolderDialog(false)}><form className="stack-form" onSubmit={(e) => { e.preventDefault(); folderMutation.mutate(); }}><label>文件夹名称<input autoFocus value={folderName} onChange={(e) => setFolderName(e.target.value)} maxLength={255} required /></label><div className="modal-actions"><button type="button" className="button secondary" onClick={() => setFolderDialog(false)}>取消</button><button className="button primary" disabled={folderMutation.isPending || !folderName.trim()}>{folderMutation.isPending ? '创建中…' : '创建文件夹'}</button></div>{folderMutation.error && <ErrorBanner message={messageOf(folderMutation.error)} />}</form></Modal>}
@@ -570,8 +579,8 @@ function FilesPage() {
   </div>;
 }
 
-function FileCollection({ files, buckets, view, selectedIds, onSelection, onOpen, renderActions }: {
-  files: FileItem[]; buckets: BucketSummary[]; view: FileView; selectedIds: string[];
+function FileCollection({ files, buckets, folders, showFolderPath, view, selectedIds, onSelection, onOpen, renderActions }: {
+  files: FileItem[]; buckets: BucketSummary[]; folders: FileItem[]; showFolderPath: boolean; view: FileView; selectedIds: string[];
   onSelection: (ids: string[]) => void; onOpen: (file: FileItem) => void; renderActions: (file: FileItem) => ReactNode;
 }) {
   const allSelected = files.every((file) => selectedIds.includes(file.id));
@@ -580,15 +589,20 @@ function FileCollection({ files, buckets, view, selectedIds, onSelection, onOpen
   const selectAll = <input ref={allCheckbox} type="checkbox" aria-label="选择当前筛选的全部文件" checked={allSelected} onChange={(event) => onSelection(event.target.checked ? Array.from(new Set([...selectedIds, ...files.map((file) => file.id)])) : selectedIds.filter((id) => !files.some((file) => file.id === id)))} />;
   const selectFile = (file: FileItem) => <input type="checkbox" aria-label={`选择 ${file.name}`} checked={selectedIds.includes(file.id)} onChange={(event) => onSelection(event.target.checked ? [...selectedIds, file.id] : selectedIds.filter((id) => id !== file.id))} />;
   const icon = (file: FileItem) => <div className={`file-icon ${file.isFolder ? 'folder' : getFileKind(file.name)}`}>{file.isFolder ? <Folder size={20} /> : getFileIcon(file.name)}</div>;
+  // Recursive category results live in different folders, so "存储位置" shows the
+  // containing path; the bucket stays in the row meta for those results.
+  const location = (file: FileItem) => showFolderPath
+    ? <FolderLocation file={file} folders={folders} />
+    : <FileStorageLocation file={file} buckets={buckets} />;
 
   if (view === 'grid') return <><div className="grid-selection"><label>{selectAll}选择全部</label><span>点击文件预览，点击文件夹进入</span></div><div className="file-card-grid">{files.map((file) => <article className={`file-card ${selectedIds.includes(file.id) ? 'selected' : ''}`} key={file.id}>
     <div className="file-card-top">{selectFile(file)}{file.status !== 'ready' && <Pill tone="warning">{file.status}</Pill>}</div>
     <button className="file-card-open" title={file.name} onClick={() => onOpen(file)}>{icon(file)}<strong>{file.name}</strong><span>{formatBytes(file.sizeBytes)}<i>·</i>{new Date(file.updatedAt).toLocaleDateString()}</span></button>
-    <div className="file-card-location"><FileStorageLocation file={file} buckets={buckets} /></div>
+    <div className="file-card-location">{location(file)}</div>
     {renderActions(file)}
   </article>)}</div></>;
 
-  return <div className="table-scroll"><table className="data-table files-table"><thead><tr><th className="select-col">{selectAll}</th><th>文件名称</th><th>存储位置</th><th>文件大小</th><th>最近更新</th><th className="actions-col">操作</th></tr></thead><tbody>{files.map((file) => <tr key={file.id} className={selectedIds.includes(file.id) ? 'selected-row' : ''}><td className="select-col">{selectFile(file)}</td><td><div className="file-name-cell">{icon(file)}<div className="file-name-main"><button className={`file-name ${file.isFolder ? 'folder-name' : ''}`} title={file.name} onClick={() => onOpen(file)}>{file.name}</button><span className="file-row-meta"><FileStorageLocation file={file} buckets={buckets} /><span>{formatBytes(file.sizeBytes)}</span><span>{new Date(file.updatedAt).toLocaleDateString()}</span></span></div>{file.status !== 'ready' && <Pill tone="warning">{file.status}</Pill>}</div></td><td><FileStorageLocation file={file} buckets={buckets} /></td><td className="tabular">{formatBytes(file.sizeBytes)}</td><td className="muted">{new Date(file.updatedAt).toLocaleDateString()}</td><td>{renderActions(file)}</td></tr>)}</tbody></table></div>;
+  return <div className="table-scroll"><table className="data-table files-table"><thead><tr><th className="select-col">{selectAll}</th><th>文件名称</th><th>存储位置</th><th>文件大小</th><th>最近更新</th><th className="actions-col">操作</th></tr></thead><tbody>{files.map((file) => <tr key={file.id} className={selectedIds.includes(file.id) ? 'selected-row' : ''}><td className="select-col">{selectFile(file)}</td><td><div className="file-name-cell">{icon(file)}<div className="file-name-main"><button className={`file-name ${file.isFolder ? 'folder-name' : ''}`} title={file.name} onClick={() => onOpen(file)}>{file.name}</button><span className="file-row-meta"><FileStorageLocation file={file} buckets={buckets} /><span>{formatBytes(file.sizeBytes)}</span><span>{new Date(file.updatedAt).toLocaleDateString()}</span></span></div>{file.status !== 'ready' && <Pill tone="warning">{file.status}</Pill>}</div></td><td>{location(file)}</td><td className="tabular">{formatBytes(file.sizeBytes)}</td><td className="muted">{new Date(file.updatedAt).toLocaleDateString()}</td><td>{renderActions(file)}</td></tr>)}</tbody></table></div>;
 }
 function getFileKind(name: string): string {
   return fileKindOf(name);
@@ -615,6 +629,13 @@ function FileStorageLocation({ file, buckets }: { file: FileItem; buckets: Bucke
   if (bucketCount === 0) return <span className="muted">暂无文件</span>;
   if (bucketCount === 1) return <BucketName bucketId={file.bucketId} buckets={buckets} />;
   return <span className="storage-location"><Database size={13} />{bucketCount} 个存储桶</span>;
+}
+
+function FolderLocation({ file, folders }: { file: FileItem; folders: FileItem[] }) {
+  if (!file.parentId) return <span className="storage-location" title="根目录"><Folder size={13} /><span className="storage-location-name">根目录</span></span>;
+  const folder = folders.find((item) => item.id === file.parentId);
+  const label = folder ? folderPath(folder, folders) : '未知文件夹';
+  return <span className="storage-location" title={label}><Folder size={13} /><span className="storage-location-name">{label}</span></span>;
 }
 
 function folderPath(folder: FileItem, allFolders: FileItem[]): string {

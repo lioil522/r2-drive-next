@@ -1,5 +1,5 @@
 import type { Env, AccountRow, BucketRow, FileRow, UploadRow } from '../types';
-import { emptyFileCategoryCounts, fileCategoryOf } from '../../packages/contracts/file-category';
+import { emptyFileCategoryCounts, fileCategoryOf, isRecursiveFileCategory } from '../../packages/contracts/file-category';
 import { json, HttpError, readJson } from '../http';
 import type { R2UsageCounts } from '../services/r2-usage';
 
@@ -224,6 +224,7 @@ export class DriveCatalog {
       if (path.startsWith('/uploads/') && path.endsWith('/commit') && request.method === 'POST') return this.commitUpload(path.split('/')[2], await readJson<{ etag?: string | null; checksum?: string | null }>(request));
       if (path.startsWith('/uploads/') && path.endsWith('/abort-commit') && request.method === 'POST') return this.abortUpload(path.split('/')[2]);
       if (path === '/files' && request.method === 'GET') return this.listFiles(url.searchParams.get('parentId'));
+      if (path === '/files/category' && request.method === 'GET') return this.listFilesByCategory(url.searchParams.get('type'));
       if (path === '/files/category-counts' && request.method === 'GET') return this.categoryCounts(url.searchParams.get('parentId'));
       if (path === '/folders' && request.method === 'GET') return this.listFolders();
       if (path === '/trash' && request.method === 'GET') return this.listTrash();
@@ -765,6 +766,16 @@ export class DriveCatalog {
       ? this.sql.exec<FileRow>("SELECT * FROM files WHERE parent_id IS NULL AND deleted_at IS NULL AND status IN ('ready','migrating','deleting') ORDER BY is_folder DESC, name COLLATE NOCASE ASC").toArray()
       : this.sql.exec<FileRow>("SELECT * FROM files WHERE parent_id = ? AND deleted_at IS NULL AND status IN ('ready','migrating','deleting') ORDER BY is_folder DESC, name COLLATE NOCASE ASC", parent).toArray();
     return json(this.fileDtos(rows));
+  }
+
+  private listFilesByCategory(type: string | null): Response {
+    // "All files" type cards list the whole drive instead of the current directory,
+    // so the card count and the resulting list always describe the same set.
+    if (!isRecursiveFileCategory(type)) throw new HttpError(400, 'Unknown file category.', 'VALIDATION_ERROR');
+    const rows = this.sql.exec<FileRow>(
+      "SELECT * FROM files WHERE is_folder = 0 AND deleted_at IS NULL AND status IN ('ready','migrating','deleting') ORDER BY updated_at DESC, name COLLATE NOCASE ASC",
+    ).toArray();
+    return json(this.fileDtos(rows.filter((row) => fileCategoryOf({ name: row.name, contentType: row.content_type, isFolder: false }) === type)));
   }
 
   private categoryCounts(parentId: string | null): Response {
