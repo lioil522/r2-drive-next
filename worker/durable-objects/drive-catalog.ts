@@ -1,4 +1,5 @@
 import type { Env, AccountRow, BucketRow, FileRow, UploadRow } from '../types';
+import { emptyFileCategoryCounts, fileCategoryOf } from '../../packages/contracts/file-category';
 import { json, HttpError, readJson } from '../http';
 import type { R2UsageCounts } from '../services/r2-usage';
 
@@ -24,6 +25,9 @@ interface FileDto {
 }
 interface FolderSummaryRow extends Record<string, SqlStorageValue> {
   root_id: string; size_bytes: number; bucket_count: number; bucket_id: string | null;
+}
+interface CategoryCountRow extends Record<string, SqlStorageValue> {
+  name: string; content_type: string; is_folder: number;
 }
 
 const SCHEMA = [
@@ -211,6 +215,7 @@ export class DriveCatalog {
       if (path.startsWith('/uploads/') && path.endsWith('/commit') && request.method === 'POST') return this.commitUpload(path.split('/')[2], await readJson<{ etag?: string | null; checksum?: string | null }>(request));
       if (path.startsWith('/uploads/') && path.endsWith('/abort-commit') && request.method === 'POST') return this.abortUpload(path.split('/')[2]);
       if (path === '/files' && request.method === 'GET') return this.listFiles(url.searchParams.get('parentId'));
+      if (path === '/files/category-counts' && request.method === 'GET') return this.categoryCounts(url.searchParams.get('parentId'));
       if (path === '/folders' && request.method === 'GET') return this.listFolders();
       if (path === '/trash' && request.method === 'GET') return this.listTrash();
       if (path === '/transfer-events' && request.method === 'GET') return this.listTransferEvents();
@@ -749,6 +754,20 @@ export class DriveCatalog {
       ? this.sql.exec<FileRow>("SELECT * FROM files WHERE parent_id IS NULL AND deleted_at IS NULL AND status IN ('ready','migrating','deleting') ORDER BY is_folder DESC, name COLLATE NOCASE ASC").toArray()
       : this.sql.exec<FileRow>("SELECT * FROM files WHERE parent_id = ? AND deleted_at IS NULL AND status IN ('ready','migrating','deleting') ORDER BY is_folder DESC, name COLLATE NOCASE ASC", parent).toArray();
     return json(this.fileDtos(rows));
+  }
+
+  private categoryCounts(parentId: string | null): Response {
+    // The root scope covers every live item in the drive; a folder scope only covers
+    // that folder's direct items, matching what the list shows for the folder.
+    const rows = parentId
+      ? this.sql.exec<CategoryCountRow>("SELECT name, content_type, is_folder FROM files WHERE parent_id = ? AND deleted_at IS NULL AND status IN ('ready','migrating','deleting')", parentId).toArray()
+      : this.sql.exec<CategoryCountRow>("SELECT name, content_type, is_folder FROM files WHERE deleted_at IS NULL AND status IN ('ready','migrating','deleting')").toArray();
+    const counts = emptyFileCategoryCounts();
+    for (const row of rows) {
+      counts.all += 1;
+      counts[fileCategoryOf({ name: row.name, contentType: row.content_type, isFolder: Boolean(row.is_folder) })] += 1;
+    }
+    return json(counts);
   }
 
   private listTrash(): Response {

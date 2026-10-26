@@ -653,6 +653,12 @@ async function handleApi(request: Request, env: Env): Promise<Response> {
     const suffix = parentId ? `?parentId=${encodeURIComponent(parentId)}` : '';
     return internalFetch(env, `/files${suffix}`);
   }
+  if (path === '/api/files/category-counts' && method === 'GET') {
+    const parentId = url.searchParams.get('parentId');
+    if (parentId) requireUuid(parentId, 'parentId');
+    const suffix = parentId ? `?parentId=${encodeURIComponent(parentId)}` : '';
+    return internalFetch(env, `/files/category-counts${suffix}`);
+  }
   if (path === '/api/files/folders' && method === 'POST') {
     const input = await readJson<{ name: string; parentId?: string | null }>(request);
     const name = safeFileName(input.name);

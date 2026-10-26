@@ -10,6 +10,7 @@ import {
 } from 'lucide-react';
 import type { AccountSummary, BucketSummary, FileItem, JobSummary, UploadSession } from '../../packages/contracts/api';
 import { formatBytes } from '../../packages/contracts/api';
+import { emptyFileCategoryCounts, fileCategoryOf, fileKindOf, type FileCategory, type FileCategoryCounts } from '../../packages/contracts/file-category';
 import { api, jsonBody, xhrPut } from './api';
 import FilePreview from './preview/FilePreview';
 import { getPreviewKind, previewContentType } from './preview/utils';
@@ -260,7 +261,6 @@ function JobRow({ job, compact = false }: { job: JobSummary; compact?: boolean }
   return <div className={`job-row ${compact ? 'compact' : ''}`}><div className="job-type-icon">{job.type === 'move_file' ? <ArrowRightLeft size={17} /> : <Activity size={17} />}</div><div className="job-main"><div className="job-top"><strong>{job.type === 'move_file' ? '跨账号文件迁移' : job.type}</strong><Pill tone={status.tone}>{status.label}</Pill></div><div className="job-meta"><span>{new Date(job.createdAt).toLocaleString()}</span><span>{job.progress}/{job.total} 分段</span></div>{!compact && <div className="progress-track"><span style={{ width: `${pct}%` }} /></div>}{job.error && <div className="job-error">{job.error}</div>}</div></div>;
 }
 
-type FileCategory = 'all' | 'folder' | 'image' | 'document' | 'video' | 'audio' | 'archive' | 'other';
 type FileView = 'list' | 'grid';
 type FileSort = 'updated' | 'name' | 'size';
 function savedFileView(): FileView {
@@ -316,15 +316,14 @@ function FilesPage() {
   const filtered = useMemo(() => (files.data ?? []).filter((file) =>
     file.name.toLowerCase().includes(search.toLowerCase()) && (category === 'all' || getFileCategory(file) === category)
   ).sort((a, b) => Number(b.isFolder) - Number(a.isFolder) || (sort === 'name' ? a.name.localeCompare(b.name, 'zh-CN', { numeric: true }) : sort === 'size' ? b.sizeBytes - a.sizeBytes : b.updatedAt - a.updatedAt)), [files.data, search, category, sort]);
-  const categoryCounts = useMemo(() => {
-    const counts: Record<FileCategory, number> = { all: 0, folder: 0, image: 0, document: 0, video: 0, audio: 0, archive: 0, other: 0 };
-    for (const item of files.data ?? []) { counts.all += 1; counts[getFileCategory(item)] += 1; }
-    return counts;
-  }, [files.data]);
-  const folderMutation = useMutation({ mutationFn: () => api<{ file: FileItem }>('/files/folders', jsonBody({ name: folderName.trim(), parentId })), onSuccess: () => { setFolderName(''); setFolderDialog(false); void queryClient.invalidateQueries({ queryKey: ['files', parentId] }); }, onError: (e) => setError(messageOf(e)) });
+  // At the root the cards count every live file in the drive; inside a folder they
+  // count only that folder's direct items.
+  const counts = useQuery({ queryKey: ['file-counts', parentId], queryFn: () => api<FileCategoryCounts>(`/files/category-counts${parentId ? `?parentId=${encodeURIComponent(parentId)}` : ''}`) });
+  const categoryCounts = counts.data ?? emptyFileCategoryCounts();
+  const folderMutation = useMutation({ mutationFn: () => api<{ file: FileItem }>('/files/folders', jsonBody({ name: folderName.trim(), parentId })), onSuccess: () => { setFolderName(''); setFolderDialog(false); void queryClient.invalidateQueries({ queryKey: ['files', parentId] }); void queryClient.invalidateQueries({ queryKey: ['file-counts'] }); }, onError: (e) => setError(messageOf(e)) });
   const createShareMutation = useMutation({ mutationFn: ({ file, password, expiryHours, maxDownloads }: { file: FileItem; password: string; expiryHours: string; maxDownloads: string }) => api<{ url: string; token: string }>('/shares', jsonBody({ fileId: file.id, password: password || undefined, expiresAt: expiryHours ? Date.now() + Number(expiryHours) * 3600_000 : null, maxDownloads: maxDownloads ? Number(maxDownloads) : null })), onSuccess: (result) => { setSharingFile(null); void navigator.clipboard?.writeText(result.url).catch(() => undefined); void queryClient.invalidateQueries({ queryKey: ['shares'] }); window.alert(`分享链接已创建，并尝试复制到剪贴板：\n${result.url}`); }, onError: (e) => setError(messageOf(e)) });
   const migrationMutation = useMutation({ mutationFn: ({ fileId, targetBucketId }: { fileId: string; targetBucketId: string }) => api('/transfers', jsonBody({ fileId, targetBucketId })), onSuccess: () => { setMovingFile(null); void queryClient.invalidateQueries({ queryKey: ['files'] }); void queryClient.invalidateQueries({ queryKey: ['buckets'] }); void queryClient.invalidateQueries({ queryKey: ['jobs'] }); }, onError: (e) => setError(messageOf(e)) });
-  const moveParentMutation = useMutation({ mutationFn: async ({ files: items, parentId: targetParentId }: { files: FileItem[]; parentId: string | null }) => { for (const item of items) await api(`/files/${item.id}/move-parent`, { method: 'POST', body: JSON.stringify({ parentId: targetParentId }) }); }, onSuccess: () => { setMovingToFolder(null); setSelectedIds([]); setError(''); }, onSettled: () => { void queryClient.invalidateQueries({ queryKey: ['files'] }); void queryClient.invalidateQueries({ queryKey: ['folders'] }); }, onError: (e) => setError(messageOf(e)) });
+  const moveParentMutation = useMutation({ mutationFn: async ({ files: items, parentId: targetParentId }: { files: FileItem[]; parentId: string | null }) => { for (const item of items) await api(`/files/${item.id}/move-parent`, { method: 'POST', body: JSON.stringify({ parentId: targetParentId }) }); }, onSuccess: () => { setMovingToFolder(null); setSelectedIds([]); setError(''); }, onSettled: () => { void queryClient.invalidateQueries({ queryKey: ['files'] }); void queryClient.invalidateQueries({ queryKey: ['folders'] }); void queryClient.invalidateQueries({ queryKey: ['file-counts'] }); }, onError: (e) => setError(messageOf(e)) });
   const deleteChoiceMutation = useMutation({
     mutationFn: async ({ items, mode }: { items: FileItem[]; mode: 'trash' | 'permanent' }) => {
       for (const item of items) {
@@ -349,6 +348,7 @@ function FilesPage() {
       void queryClient.invalidateQueries({ queryKey: ['trash'] });
       void queryClient.invalidateQueries({ queryKey: ['buckets'] });
       void queryClient.invalidateQueries({ queryKey: ['dashboard'] });
+      void queryClient.invalidateQueries({ queryKey: ['file-counts'] });
     },
     onError: (e) => { setError(messageOf(e)); setDeletingItems(null); },
   });
@@ -372,6 +372,7 @@ function FilesPage() {
         await Promise.all([
           queryClient.invalidateQueries({ queryKey: ['files'] }), queryClient.invalidateQueries({ queryKey: ['buckets'] }),
           queryClient.invalidateQueries({ queryKey: ['dashboard'] }), queryClient.invalidateQueries({ queryKey: ['uploads'] }),
+          queryClient.invalidateQueries({ queryKey: ['file-counts'] }),
         ]);
         return;
       }
@@ -427,6 +428,7 @@ function FilesPage() {
     await Promise.all([
       queryClient.invalidateQueries({ queryKey: ['files'] }), queryClient.invalidateQueries({ queryKey: ['buckets'] }),
       queryClient.invalidateQueries({ queryKey: ['dashboard'] }), queryClient.invalidateQueries({ queryKey: ['uploads'] }),
+      queryClient.invalidateQueries({ queryKey: ['file-counts'] }),
     ]);
   }
 
@@ -458,10 +460,10 @@ function FilesPage() {
     <PageHeading title="我的文件" subtitle="管理、预览和分享文件。" actions={<><button className="button secondary" onClick={() => setFolderDialog(true)}><FolderPlus size={16} />新建文件夹</button><button className="button primary" disabled={uploadBusy} onClick={() => fileInput.current?.click()}>{uploadBusy ? <LoaderCircle className="spin" size={16} /> : <UploadCloud size={16} />}{uploadBusy ? '正在上传…' : '上传文件'}</button><input ref={fileInput} className="visually-hidden" aria-label="选择上传文件" type="file" multiple disabled={uploadBusy} onChange={(e) => void onFilesSelected(e.target.files)} /><input ref={resumeInput} className="visually-hidden" aria-label="选择续传文件" type="file" disabled={uploadBusy} onChange={(e) => void onFilesSelected(e.target.files, resumeId ?? undefined)} /></>} />
     {error && <ErrorBanner message={error} />}
     {notice && <div className="success-inline file-success-notice"><CheckCircle2 size={15} /><span>{notice}</span><button type="button" className="icon-button" title="关闭提示" onClick={() => setNotice('')}><X size={14} /></button></div>}
-    <div className="file-type-grid">{([{ id: 'image', icon: FileImage, label: '图片' }, { id: 'document', icon: FileText, label: '文档' }, { id: 'video', icon: FileVideo, label: '视频' }, { id: 'audio', icon: FileAudio, label: '音频' }] as const).map(({ id, icon: Icon, label }) => <button key={id} className={`file-type-card ${id} ${category === id ? 'active' : ''}`} aria-pressed={category === id} onClick={() => setCategory(category === id ? 'all' : id)}><div className={`file-icon ${id}`}><Icon size={24} strokeWidth={1.6} /></div><div><strong>{label}<span>{files.data ? categoryCounts[id] : '—'}</span></strong></div><ChevronRight size={16} /></button>)}</div>
+    <div className="file-type-grid">{([{ id: 'image', icon: FileImage, label: '图片' }, { id: 'document', icon: FileText, label: '文档' }, { id: 'video', icon: FileVideo, label: '视频' }, { id: 'audio', icon: FileAudio, label: '音频' }] as const).map(({ id, icon: Icon, label }) => <button key={id} className={`file-type-card ${id} ${category === id ? 'active' : ''}`} aria-pressed={category === id} onClick={() => setCategory(category === id ? 'all' : id)}><div className={`file-icon ${id}`}><Icon size={24} strokeWidth={1.6} /></div><div><strong>{label}<span>{counts.data ? categoryCounts[id] : '—'}</span></strong></div><ChevronRight size={16} /></button>)}</div>
     <div className="file-toolbar"><div className="breadcrumbs file-crumbs"><Folder size={17} /><button className="crumb-button" onClick={() => setCrumbs([{ id: null, name: '全部文件' }])}>全部文件</button>{crumbs.slice(1).map((crumb, i) => <span key={crumb.id ?? 'root'} className="crumb-piece"><ChevronRight size={14} /><button className="crumb-button" onClick={() => setCrumbs(crumbs.slice(0, i + 2))}>{crumb.name}</button></span>)}</div><div className="search-box"><Search size={17} /><input ref={searchInput} aria-label="搜索当前目录" placeholder="搜索当前目录…" value={search} onChange={(e) => setSearch(e.target.value)} />{search ? <button className="icon-button" aria-label="清空搜索" onClick={() => setSearch('')}><X size={14} /></button> : <kbd>/</kbd>}</div></div>
     <div className="file-category-bar" role="group" aria-label="按文件类型筛选">
-      <div className="file-category-options">{FILE_CATEGORIES.map((item) => <button key={item.id} type="button" className={`file-category-chip ${category === item.id ? 'active' : ''}`} aria-pressed={category === item.id} onClick={() => setCategory(item.id)}><span>{item.label}</span><small>{categoryCounts[item.id]}</small></button>)}</div>
+      <div className="file-category-options">{FILE_CATEGORIES.map((item) => <button key={item.id} type="button" className={`file-category-chip ${category === item.id ? 'active' : ''}`} aria-pressed={category === item.id} onClick={() => setCategory(item.id)}><span>{item.label}</span><small>{counts.data ? categoryCounts[item.id] : '—'}</small></button>)}</div>
       <span className="file-category-hint">{filtered.length} 个项目</span>
     </div>
     {selectedIds.length > 0 && <div className="bulk-toolbar"><span>已选择 <strong>{selectedIds.length}</strong> 项</span><button className="button secondary small" onClick={() => { const chosen = filtered.filter((file) => selectedIds.includes(file.id)); setMovingToFolder(chosen); }}><Move size={14} />移动到文件夹</button><button className="button danger small" onClick={() => { const chosen = filtered.filter((file) => selectedIds.includes(file.id)); if (chosen.length) setDeletingItems(chosen); }} disabled={deleteChoiceMutation.isPending}><Trash2 size={14} />删除所选</button><button className="button ghost small" onClick={() => setSelectedIds([])}>取消选择</button></div>}
@@ -509,23 +511,10 @@ function FileCollection({ files, buckets, view, selectedIds, onSelection, onOpen
   return <div className="table-scroll"><table className="data-table files-table"><thead><tr><th className="select-col">{selectAll}</th><th>文件名称</th><th>存储位置</th><th>文件大小</th><th>最近更新</th><th className="actions-col">操作</th></tr></thead><tbody>{files.map((file) => <tr key={file.id} className={selectedIds.includes(file.id) ? 'selected-row' : ''}><td className="select-col">{selectFile(file)}</td><td><div className="file-name-cell">{icon(file)}<button className={`file-name ${file.isFolder ? 'folder-name' : ''}`} title={file.name} onClick={() => onOpen(file)}>{file.name}</button>{file.status !== 'ready' && <Pill tone="warning">{file.status}</Pill>}</div></td><td><FileStorageLocation file={file} buckets={buckets} /></td><td className="tabular">{formatBytes(file.sizeBytes)}</td><td className="muted">{new Date(file.updatedAt).toLocaleDateString()}</td><td>{renderActions(file)}</td></tr>)}</tbody></table></div>;
 }
 function getFileKind(name: string): string {
-  const ext = name.split('.').pop()?.toLowerCase() ?? '';
-  if (['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg', 'avif', 'bmp', 'tif', 'tiff', 'heic'].includes(ext)) return 'image';
-  if (['mp4', 'm4v', 'mov', 'webm', 'ogv', 'mkv', 'avi', 'mpeg', 'mpg', '3gp'].includes(ext)) return 'video';
-  if (['mp3', 'wav', 'ogg', 'oga', 'm4a', 'aac', 'flac', 'opus', 'wma'].includes(ext)) return 'audio';
-  if (['zip', '7z', 'rar', 'gz', 'tar', 'bz2', 'xz', 'tgz'].includes(ext)) return 'archive';
-  if (['txt', 'md', 'pdf', 'doc', 'docx', 'odt', 'rtf', 'csv', 'tsv', 'json', 'xml', 'yaml', 'yml', 'log', 'xls', 'xlsx', 'ods', 'ppt', 'pptx', 'odp'].includes(ext)) return 'document';
-  return 'file';
+  return fileKindOf(name);
 }
 function getFileCategory(file: FileItem): Exclude<FileCategory, 'all'> {
-  if (file.isFolder) return 'folder';
-  const contentType = (file.contentType ?? '').toLowerCase();
-  if (contentType.startsWith('image/')) return 'image';
-  if (contentType.startsWith('video/')) return 'video';
-  if (contentType.startsWith('audio/')) return 'audio';
-  if (contentType.startsWith('text/') || contentType === 'application/pdf' || /spreadsheet|wordprocessing|presentation|msword|ms-excel|ms-powerpoint|json|xml/.test(contentType)) return 'document';
-  const kind = getFileKind(file.name);
-  return kind === 'file' ? 'other' : kind as Exclude<FileCategory, 'all' | 'folder'>;
+  return fileCategoryOf(file);
 }
 function getFileIcon(name: string) {
   const kind = getFileKind(name);
@@ -731,7 +720,7 @@ function TrashPage() {
   const queryClient = useQueryClient();
   const trash = useQuery({ queryKey: ['trash'], queryFn: () => api<FileItem[]>('/trash') });
   const buckets = useQuery({ queryKey: ['buckets'], queryFn: () => api<BucketSummary[]>('/buckets') });
-  const restore = useMutation({ mutationFn: (file: FileItem) => api(`/files/${file.id}/restore`, { method: 'POST', body: '{}' }), onSuccess: () => { void queryClient.invalidateQueries({ queryKey: ['trash'] }); void queryClient.invalidateQueries({ queryKey: ['files'] }); void queryClient.invalidateQueries({ queryKey: ['folders'] }); void queryClient.invalidateQueries({ queryKey: ['dashboard'] }); }, onError: (e) => window.alert(`恢复失败：${messageOf(e)}`) });
+  const restore = useMutation({ mutationFn: (file: FileItem) => api(`/files/${file.id}/restore`, { method: 'POST', body: '{}' }), onSuccess: () => { void queryClient.invalidateQueries({ queryKey: ['trash'] }); void queryClient.invalidateQueries({ queryKey: ['files'] }); void queryClient.invalidateQueries({ queryKey: ['folders'] }); void queryClient.invalidateQueries({ queryKey: ['dashboard'] }); void queryClient.invalidateQueries({ queryKey: ['file-counts'] }); }, onError: (e) => window.alert(`恢复失败：${messageOf(e)}`) });
   const purge = useMutation({ mutationFn: (file: FileItem) => api(`/files/${file.id}/permanent`, { method: 'DELETE' }), onSuccess: () => { void queryClient.invalidateQueries({ queryKey: ['trash'] }); void queryClient.invalidateQueries({ queryKey: ['buckets'] }); void queryClient.invalidateQueries({ queryKey: ['dashboard'] }); }, onError: (e) => window.alert(`永久删除失败：${messageOf(e)}`) });
   return <><PageHeading title="回收站" subtitle="恢复误删文件，或永久删除。" actions={<RefreshButton label="刷新回收站" onRefresh={() => ensureQueriesRefreshed([trash.refetch(), buckets.refetch()])} />} />
     <div className="notice warning-notice"><ShieldCheck size={17} /><span>回收站仍占用容量。永久删除不可撤销，删除文件夹会同时删除其内容。</span></div>
