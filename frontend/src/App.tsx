@@ -237,7 +237,7 @@ function OverviewPage() {
   const data = dashboard.data;
   return <>
     {dashboard.isError && <ErrorBanner message={messageOf(dashboard.error)} />}
-    <div className="metric-grid">
+    <div className="metric-grid overview-metrics">
       <MetricCard icon={Database} label="已连接账号" value={data?.accounts ?? '—'} note={`${data?.buckets ?? '—'} 个已挂载存储桶`} accent="blue" />
       <MetricCard icon={HardDrive} label="已管理文件" value={data ? data.files.toLocaleString() : '—'} note="已索引文件" accent="violet" />
       <MetricCard icon={Cloud} label="已用容量" value={data ? formatBytes(data.usedBytes) : '—'} note={data ? `总配额 ${formatBytes(data.quotaBytes)}` : '等待容量数据'} accent="green" />

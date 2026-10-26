@@ -140,6 +140,19 @@ code { color: var(--accent); font: 13px 'SFMono-Regular', Consolas, monospace; }
 .metric-label { padding-right: 35px; color: var(--muted); font-size: 12px; }
 .metric-value { margin-top: 13px; color: #2c4538; font-size: clamp(23px, 2vw, 29px); font-weight: 650; line-height: 1.2; letter-spacing: -.7px; font-variant-numeric: tabular-nums; }
 .metric-note { margin-top: 10px; color: #7a887e; font-size: 11px; line-height: 1.6; }
+.overview-metrics .metric-card { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 6px 12px; padding: 14px 16px; }
+.overview-metrics .metric-label { grid-column: 1; grid-row: 1; min-width: 0; padding: 0; overflow-wrap: anywhere; }
+.overview-metrics .metric-value { grid-column: 2; grid-row: 1; justify-self: end; margin: 0; font-size: clamp(20px, 1.8vw, 25px); text-align: right; white-space: nowrap; }
+.overview-metrics .metric-note { grid-column: 1 / -1; grid-row: 2; min-width: 0; margin: 0; padding-right: 40px; line-height: 1.4; overflow-wrap: anywhere; }
+.overview-metrics .metric-icon { position: static; grid-column: 2; grid-row: 2; justify-self: end; align-self: end; width: 28px; height: 28px; border-radius: 8px; }
+.overview-metrics .metric-icon > svg { width: 17px; height: 17px; }
+@media (max-width: 460px) {
+  .overview-metrics .metric-card { padding: 12px 10px; column-gap: 6px; }
+  .overview-metrics .metric-label { font-size: 12px; }
+  .overview-metrics .metric-value { font-size: 18px; }
+  .overview-metrics .metric-note { padding-right: 32px; }
+  .overview-metrics .metric-icon { width: 24px; height: 24px; }
+}
 .section-title-row { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin: 28px 0 15px; }
 .section-title-row h2 { margin: 0; font-size: 16px; font-weight: 600; letter-spacing: -.2px; }
 .section-title-row p { margin: 5px 0 0; color: var(--muted); font-size: 11px; }
