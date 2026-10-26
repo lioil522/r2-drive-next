@@ -1,4 +1,4 @@
-import { createElement } from 'react';
+﻿import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { MemoryRouter } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
@@ -32,7 +32,9 @@ describe('overview account usage card', () => {
   it('shows all five metrics in one account card with separate reporting periods', () => {
     const markup = renderCard();
     expect(markup.match(/<article /g)).toHaveLength(1);
-    expect(markup.match(/class="platform-metric"/g)).toHaveLength(5);
+    expect(markup.match(/class="usage-row"/g)).toHaveLength(5);
+    expect(markup).toContain('class="usage-table-head"');
+    expect(markup).toContain('已用 / 免费额度');
     for (const label of ['A 类请求', 'B 类请求', '今日请求数', '今日日志事件', '本月构建分钟']) expect(markup).toContain(label);
     expect(markup).toContain('1,234');
     expect(markup).toContain('5,678');
@@ -50,13 +52,20 @@ describe('overview account usage card', () => {
     expect(markup).not.toContain(account.accountId);
   });
 
+  it('keeps the compact icon tiles when the icon view is selected', () => {
+    const markup = renderCard({ view: 'icon' });
+    expect(markup.match(/class="platform-metric"/g)).toHaveLength(5);
+    expect(markup.match(/class="usage-row"/g)).toBeNull();
+    expect(markup).toContain('R2 月度请求');
+  });
+
   it('keeps the other metrics visible when observability lacks permission', () => {
     const markup = renderCard({ platform: { ...platform, observabilityEvents: { value: null, error: '需要 Workers Observability → Write 权限' } } });
     expect(markup).toContain('Workers Observability');
     expect(markup).toContain('1,234');
     expect(markup).toContain('9,876');
     expect(markup).toContain('12.5');
-    expect(markup.match(/class="platform-metric"/g)).toHaveLength(5);
+    expect(markup.match(/class="usage-row"/g)).toHaveLength(5);
   });
 
   it('does not display artificial zero counts for an unsuccessful R2 snapshot', () => {
@@ -84,7 +93,7 @@ describe('overview account usage card', () => {
     expect(markup).toContain('尚未配置 Analytics Token');
     expect(markup).toContain('未启用 R2 保护');
     expect(markup).not.toContain('R2 保护已启用');
-    expect(markup.match(/class="platform-metric"/g)).toHaveLength(5);
+    expect(markup.match(/class="usage-row"/g)).toHaveLength(5);
     expect(r2UsageMetrics(undefined).classA.value).toBeNull();
   });
 
@@ -107,13 +116,17 @@ describe('overview account usage list', () => {
     const markup = renderToStaticMarkup(createElement(QueryClientProvider, { client },
       createElement(MemoryRouter, null, createElement(OverviewAccountUsage))));
     expect(markup.match(/<article /g)).toHaveLength(2);
-    expect(markup.match(/class="platform-metric"/g)).toHaveLength(10);
+    expect(markup.match(/class="usage-row"/g)).toHaveLength(10);
     expect(markup).toContain('主账号 用量');
     expect(markup).toContain('备份账号 用量');
     expect(markup).toContain('备份账号权限不足');
     expect(markup).toContain('9,876');
     expect(markup).toContain('R2 保护已启用');
     expect(markup).toContain('<h2>账号用量</h2>');
+    expect(markup).toContain('aria-label="账号用量视图"');
+    expect(markup).toContain('>图标</button>');
+    expect(markup).toContain('aria-pressed="true">账号</button>');
+    expect(markup).toContain('用量统计、权限与保护范围');
     expect(markup).not.toContain('每个账号一张卡片');
     expect(markup).not.toContain('count-chip');
     expect(markup).not.toContain(account.accountId);
