@@ -256,9 +256,11 @@ code { color: var(--accent); font: 13px 'SFMono-Regular', Consolas, monospace; }
 .data-table .selected-row td { background: #f0f7ef; }
 .files-table { table-layout: fixed; }
 /* Only the select column is fixed; the five data columns divide the remaining width equally. */
-.files-table th:nth-child(1) { width: 42px; }
+.files-table th:nth-child(1) { width: 46px; }
 .files-table th:nth-child(6) { width: auto; }
-.files-table th, .files-table td { padding-right: 12px; padding-left: 12px; overflow: hidden; text-overflow: ellipsis; }
+.files-table th, .files-table td { padding-right: 12px; padding-left: 12px; }
+/* Ellipsis is only needed for data cells; the select cell must never clip its checkbox. */
+.files-table th, .files-table td:not(.select-col) { overflow: hidden; text-overflow: ellipsis; }
 .files-table .row-actions .icon-button { width: 26px; height: 28px; }
 .file-name-main { display: flex; flex-direction: column; flex: 1 1 0; gap: 3px; min-width: 0; }
 .file-name-main .file-name { width: 100%; max-width: 100%; flex: none; }
