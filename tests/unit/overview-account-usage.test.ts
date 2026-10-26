@@ -46,6 +46,8 @@ describe('overview account usage card', () => {
     expect(markup).toContain('href="/accounts"');
     expect(markup).toContain('用量保护设置');
     expect(markup).toContain('aria-label="刷新 主账号 用量"');
+    expect(markup).toContain('<h3>主账号</h3>');
+    expect(markup).not.toContain(account.accountId);
   });
 
   it('keeps the other metrics visible when observability lacks permission', () => {
@@ -111,6 +113,11 @@ describe('overview account usage list', () => {
     expect(markup).toContain('备份账号权限不足');
     expect(markup).toContain('9,876');
     expect(markup).toContain('R2 保护已启用');
+    expect(markup).toContain('<h2>账号用量</h2>');
+    expect(markup).not.toContain('每个账号一张卡片');
+    expect(markup).not.toContain('count-chip');
+    expect(markup).not.toContain(account.accountId);
+    expect(markup).not.toContain(second.accountId);
     client.clear();
   });
 });

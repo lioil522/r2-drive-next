@@ -37,7 +37,7 @@ export function AccountUsageCard({ account, r2, platform, r2Error, platformError
   const platformMetric = (metric?: UsageMetricView) => platformError ? { value: metric?.value ?? null, error: `刷新失败：${platformError}` } : metric ?? missingMetric;
   return <article className="panel overview-account-usage-card" aria-label={`${account.name} 用量`}>
     <div className="panel-heading overview-account-usage-heading">
-      <div className="overview-account-identity"><Cloud size={21} /><div><h3>{account.name}</h3><code>{account.accountId}</code></div></div>
+      <div className="overview-account-identity"><Cloud size={21} /><div><h3>{account.name}</h3></div></div>
       <div className="overview-account-actions">
         <button className="button secondary small" type="button" onClick={onRefresh} disabled={refreshing || r2Loading || platformLoading} aria-label={`刷新 ${account.name} 用量`}>
           {refreshing ? <LoaderCircle className="spin" size={15} /> : <RefreshCw size={15} />}{refreshing ? '正在刷新…' : '刷新用量'}
@@ -107,7 +107,7 @@ function ConnectedAccountUsage({ account }: { account: AccountSummary }) {
 export default function OverviewAccountUsage() {
   const accounts = useQuery({ queryKey: ['accounts'], queryFn: () => api<AccountSummary[]>('/accounts') });
   return <>
-    <div className="section-title-row"><div><h2>账号用量</h2><p>每个账号一张卡片，汇总 R2 与 Workers &amp; Pages 用量。</p></div><span className="count-chip">{accounts.data?.length ?? 0} 个账号</span></div>
+    <div className="section-title-row"><h2>账号用量</h2></div>
     {accounts.isPending ? <div className="loading-line"><LoaderCircle className="spin" size={17} />正在加载账号…</div> : accounts.isError ? <div className="error-banner" role="alert"><AlertCircle size={16} /><span>{messageOf(accounts.error)}</span></div> : !accounts.data.length ? <div className="panel"><div className="empty-state"><div className="empty-icon"><Cloud size={26} /></div><strong>还没有连接 R2 账号</strong><p>连接账号并配置 Analytics Token 后即可查看用量。</p><Link to="/accounts" className="button primary">连接账号</Link></div></div> : <div className="overview-account-usage-grid">{accounts.data.map((account) => <ConnectedAccountUsage key={account.id} account={account} />)}</div>}
     <div className="overview-usage-help"><HelpDetails title="用量统计、权限与保护范围">
       <p>复用各账号已保存的 Analytics Token。R2 用量保护保持原有行为，Workers &amp; Pages 指标仅供查看，不参与拦截。账号和指标分别读取，部分失败不会隐藏其余用量。</p>

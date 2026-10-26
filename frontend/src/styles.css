@@ -471,8 +471,7 @@ code { color: var(--accent); font: 13px 'SFMono-Regular', Consolas, monospace; }
 .overview-account-identity { display: flex; align-items: center; gap: 12px; min-width: 0; flex: 1 1 230px; }
 .overview-account-identity > svg { color: var(--accent); }
 .overview-account-identity > div { min-width: 0; }
-.overview-account-identity h3 { margin: 0 0 4px; font-size: 16px; font-weight: 600; overflow-wrap: anywhere; }
-.overview-account-identity code { font-size: var(--font-size-hint); overflow-wrap: anywhere; }
+.overview-account-identity h3 { margin: 0; font-size: 16px; font-weight: 600; overflow-wrap: anywhere; }
 .overview-account-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 12px; }
 .overview-account-usage-body { padding: 20px 23px 23px; }
 .overview-account-usage-body > .error-banner { margin-bottom: 16px; }
