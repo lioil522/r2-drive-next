@@ -108,6 +108,7 @@ npm run typecheck
 npm test
 npm run build
 npm run check:deploy
+npm run clean:local
 npm run verify
 npm run deploy
 ```
@@ -115,6 +116,8 @@ npm run deploy
 Vitest 的测试文件位于仓库根目录 `tests/`，而 Vite 应用根目录是 `frontend/`；`vite.config.ts` 已显式配置测试发现路径，避免 `npm test` 报 `No test files found`。
 
 `check:deploy` 只校验部署文件和配置关键项；它不是 Cloudflare 远端部署或真实 R2 集成测试。`npm run verify` 汇总单元测试、生产构建（内含前后端 TypeScript 检查）和部署预检。
+
+`clean:local` 清理本地测试产物：`.wrangler/state`（本地账号、桶、文件记录、本地 R2 对象和追踪数据）、`.wrangler/tmp`、`node_modules/.vite`、`coverage`，以及 `dist` / `dist-worker` 构建产物。它不会删除源码、`.dev.vars`、`.env` 或 `node_modules`。本地开发服务运行时会拒绝执行，请先停止 `npm run dev`。可用参数：`npm run clean:local -- --dry-run` 只预览、`-- --keep-build` 保留构建产物、`-- --force` 忽略端口占用检查。
 
 ## R2 凭据与桶管理
 
