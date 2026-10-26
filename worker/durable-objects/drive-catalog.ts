@@ -19,8 +19,11 @@ interface UploadReservationInput {
 }
 interface FileDto {
   id: string; name: string; parentId: string | null; bucketId: string | null; objectKey: string | null;
-  sizeBytes: number; contentType: string; etag: string | null; checksum: string | null; createdAt: number;
+  bucketCount: number; sizeBytes: number; contentType: string; etag: string | null; checksum: string | null; createdAt: number;
   updatedAt: number; isFolder: boolean; status: string; deletedAt: number | null;
+}
+interface FolderSummaryRow extends Record<string, SqlStorageValue> {
+  root_id: string; size_bytes: number; bucket_count: number; bucket_id: string | null;
 }
 
 const SCHEMA = [
@@ -100,12 +103,16 @@ const SCHEMA = [
 ];
 
 function one<T>(cursor: { toArray(): T[] }): T | undefined { return cursor.toArray()[0]; }
-function fileDto(row: FileRow): FileDto {
+function fileDto(row: FileRow, folderSummary?: FolderSummaryRow): FileDto {
+  const isFolder = Boolean(row.is_folder);
+  const bucketCount = isFolder ? Number(folderSummary?.bucket_count ?? 0) : row.bucket_id ? 1 : 0;
   return {
-    id: row.id, name: row.name, parentId: row.parent_id, bucketId: row.bucket_id,
-    objectKey: row.object_key, sizeBytes: Number(row.size_bytes), contentType: row.content_type,
+    id: row.id, name: row.name, parentId: row.parent_id,
+    bucketId: isFolder && bucketCount === 1 ? folderSummary?.bucket_id ?? null : row.bucket_id,
+    bucketCount, objectKey: row.object_key,
+    sizeBytes: isFolder ? Number(folderSummary?.size_bytes ?? 0) : Number(row.size_bytes), contentType: row.content_type,
     etag: row.etag, checksum: row.checksum, createdAt: Number(row.created_at),
-    updatedAt: Number(row.updated_at), isFolder: Boolean(row.is_folder), status: row.status, deletedAt: row.deleted_at == null ? null : Number(row.deleted_at),
+    updatedAt: Number(row.updated_at), isFolder, status: row.status, deletedAt: row.deleted_at == null ? null : Number(row.deleted_at),
   };
 }
 function uploadDto(row: UploadRow) {
@@ -731,7 +738,7 @@ export class DriveCatalog {
 
   private listFolders(): Response {
     const rows = this.sql.exec<FileRow>("SELECT * FROM files WHERE is_folder = 1 AND deleted_at IS NULL AND status = 'ready' ORDER BY parent_id, name COLLATE NOCASE").toArray();
-    return json(rows.map(fileDto));
+    return json(this.fileDtos(rows));
   }
 
   private listFiles(parentId: string | null): Response {
@@ -741,7 +748,7 @@ export class DriveCatalog {
     const rows = parent === null
       ? this.sql.exec<FileRow>("SELECT * FROM files WHERE parent_id IS NULL AND deleted_at IS NULL AND status IN ('ready','migrating','deleting') ORDER BY is_folder DESC, name COLLATE NOCASE ASC").toArray()
       : this.sql.exec<FileRow>("SELECT * FROM files WHERE parent_id = ? AND deleted_at IS NULL AND status IN ('ready','migrating','deleting') ORDER BY is_folder DESC, name COLLATE NOCASE ASC", parent).toArray();
-    return json(rows.map(fileDto));
+    return json(this.fileDtos(rows));
   }
 
   private listTrash(): Response {
@@ -750,7 +757,31 @@ export class DriveCatalog {
        AND (f.parent_id IS NULL OR NOT EXISTS (SELECT 1 FROM files p WHERE p.id=f.parent_id AND p.deleted_at IS NOT NULL))
        ORDER BY f.deleted_at DESC LIMIT 300`,
     ).toArray();
-    return json(rows.map(fileDto));
+    return json(this.fileDtos(rows));
+  }
+
+  private fileDtos(rows: FileRow[]): FileDto[] {
+    const folderIds = rows.filter((row) => Boolean(row.is_folder)).map((row) => row.id);
+    if (!folderIds.length) return rows.map((row) => fileDto(row));
+    const placeholders = folderIds.map(() => '?').join(',');
+    const summaries = this.sql.exec<FolderSummaryRow>(
+      `WITH RECURSIVE tree(root_id,id,is_folder,bucket_id,size_bytes,root_deleted_at) AS (
+         SELECT id,id,is_folder,bucket_id,size_bytes,deleted_at FROM files WHERE id IN (${placeholders})
+         UNION ALL
+         SELECT tree.root_id,f.id,f.is_folder,f.bucket_id,f.size_bytes,tree.root_deleted_at
+         FROM files f JOIN tree ON f.parent_id=tree.id
+         WHERE (tree.root_deleted_at IS NULL AND f.deleted_at IS NULL)
+            OR (tree.root_deleted_at IS NOT NULL AND f.deleted_at IS NOT NULL)
+       )
+       SELECT root_id,
+         COALESCE(SUM(CASE WHEN is_folder=0 THEN size_bytes ELSE 0 END),0) AS size_bytes,
+         COUNT(DISTINCT CASE WHEN is_folder=0 THEN bucket_id END) AS bucket_count,
+         MIN(CASE WHEN is_folder=0 THEN bucket_id END) AS bucket_id
+       FROM tree GROUP BY root_id`,
+      ...folderIds,
+    ).toArray();
+    const byId = new Map(summaries.map((summary) => [summary.root_id, summary]));
+    return rows.map((row) => fileDto(row, byId.get(row.id)));
   }
 
   private trashFile(id: string): Response {
@@ -821,7 +852,7 @@ export class DriveCatalog {
        ) SELECT f.*, tree.depth FROM tree JOIN files f ON f.id = tree.id ORDER BY tree.depth DESC`, id,
     ).toArray();
     if (rows.some((item) => item.deleted_at == null)) throw new HttpError(409, '该文件夹包含未移入回收站的项目，拒绝递归删除。', 'TRASH_TREE_INCONSISTENT');
-    return json(rows.map(fileDto));
+    return json(rows.map((row) => fileDto(row)));
   }
 
   private permanentDeleteCommit(id: string): Response {
@@ -915,7 +946,7 @@ export class DriveCatalog {
   private getFile(id: string): Response {
     const row = one(this.sql.exec<FileRow>('SELECT * FROM files WHERE id = ?', id));
     if (!row) throw new HttpError(404, 'File not found.', 'FILE_NOT_FOUND');
-    return json(fileDto(row));
+    return json(this.fileDtos([row])[0]);
   }
 
   private removeFolder(id: string): Response {

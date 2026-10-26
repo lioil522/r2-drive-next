@@ -332,13 +332,10 @@ function FilesPage() {
           await api(`/files/${item.id}`, { method: 'DELETE' });
           continue;
         }
-        // The server's permanent-delete endpoint deliberately only accepts Trash items.
-        // Move to Trash first so its recursive object cleanup and retry semantics remain in effect.
-        await api(`/files/${item.id}/trash`, { method: 'POST', body: '{}' });
         try {
           await api(`/files/${item.id}/permanent`, { method: 'DELETE' });
         } catch (cause) {
-          throw new Error(`“${item.name}”已移入回收站，但永久删除未完成：${messageOf(cause)} 可前往回收站重试。`);
+          throw new Error(`“${item.name}”永久删除未完成：${messageOf(cause)} 可检查回收站并重试。`);
         }
       }
     },
@@ -504,12 +501,12 @@ function FileCollection({ files, buckets, view, selectedIds, onSelection, onOpen
 
   if (view === 'grid') return <><div className="grid-selection"><label>{selectAll}选择全部</label><span>点击文件预览，点击文件夹进入</span></div><div className="file-card-grid">{files.map((file) => <article className={`file-card ${selectedIds.includes(file.id) ? 'selected' : ''}`} key={file.id}>
     <div className="file-card-top">{selectFile(file)}{file.status !== 'ready' && <Pill tone="warning">{file.status}</Pill>}</div>
-    <button className="file-card-open" title={file.name} onClick={() => onOpen(file)}>{icon(file)}<strong>{file.name}</strong><span>{file.isFolder ? '文件夹' : formatBytes(file.sizeBytes)}<i>·</i>{new Date(file.updatedAt).toLocaleDateString()}</span></button>
-    <div className="file-card-location">{file.isFolder ? <span className="muted">统一文件空间</span> : <BucketName bucketId={file.bucketId} buckets={buckets} />}</div>
+    <button className="file-card-open" title={file.name} onClick={() => onOpen(file)}>{icon(file)}<strong>{file.name}</strong><span>{formatBytes(file.sizeBytes)}<i>·</i>{new Date(file.updatedAt).toLocaleDateString()}</span></button>
+    <div className="file-card-location"><FileStorageLocation file={file} buckets={buckets} /></div>
     {renderActions(file)}
   </article>)}</div></>;
 
-  return <div className="table-scroll"><table className="data-table files-table"><thead><tr><th className="select-col">{selectAll}</th><th>文件名称</th><th>存储位置</th><th>文件大小</th><th>最近更新</th><th className="actions-col">操作</th></tr></thead><tbody>{files.map((file) => <tr key={file.id} className={selectedIds.includes(file.id) ? 'selected-row' : ''}><td className="select-col">{selectFile(file)}</td><td><div className="file-name-cell">{icon(file)}<button className={`file-name ${file.isFolder ? 'folder-name' : ''}`} title={file.name} onClick={() => onOpen(file)}>{file.name}</button>{file.status !== 'ready' && <Pill tone="warning">{file.status}</Pill>}</div></td><td>{file.isFolder ? <span className="muted">—</span> : <BucketName bucketId={file.bucketId} buckets={buckets} />}</td><td className="tabular">{file.isFolder ? '—' : formatBytes(file.sizeBytes)}</td><td className="muted">{new Date(file.updatedAt).toLocaleDateString()}</td><td>{renderActions(file)}</td></tr>)}</tbody></table></div>;
+  return <div className="table-scroll"><table className="data-table files-table"><thead><tr><th className="select-col">{selectAll}</th><th>文件名称</th><th>存储位置</th><th>文件大小</th><th>最近更新</th><th className="actions-col">操作</th></tr></thead><tbody>{files.map((file) => <tr key={file.id} className={selectedIds.includes(file.id) ? 'selected-row' : ''}><td className="select-col">{selectFile(file)}</td><td><div className="file-name-cell">{icon(file)}<button className={`file-name ${file.isFolder ? 'folder-name' : ''}`} title={file.name} onClick={() => onOpen(file)}>{file.name}</button>{file.status !== 'ready' && <Pill tone="warning">{file.status}</Pill>}</div></td><td><FileStorageLocation file={file} buckets={buckets} /></td><td className="tabular">{formatBytes(file.sizeBytes)}</td><td className="muted">{new Date(file.updatedAt).toLocaleDateString()}</td><td>{renderActions(file)}</td></tr>)}</tbody></table></div>;
 }
 function getFileKind(name: string): string {
   const ext = name.split('.').pop()?.toLowerCase() ?? '';
@@ -542,6 +539,13 @@ function getFileIcon(name: string) {
 function BucketName({ bucketId, buckets }: { bucketId: string | null; buckets: BucketSummary[] }) {
   const bucket = buckets.find((item) => item.id === bucketId);
   return bucket ? <span className="storage-location"><Database size={13} />{bucket.name}</span> : <span className="muted">未知桶</span>;
+}
+function FileStorageLocation({ file, buckets }: { file: FileItem; buckets: BucketSummary[] }) {
+  if (!file.isFolder) return <BucketName bucketId={file.bucketId} buckets={buckets} />;
+  const bucketCount = file.bucketCount ?? (file.bucketId ? 1 : 0);
+  if (bucketCount === 0) return <span className="muted">暂无文件</span>;
+  if (bucketCount === 1) return <BucketName bucketId={file.bucketId} buckets={buckets} />;
+  return <span className="storage-location"><Database size={13} />{bucketCount} 个存储桶</span>;
 }
 
 function folderPath(folder: FileItem, allFolders: FileItem[]): string {
@@ -590,8 +594,8 @@ function FileDetailsDialog({ file, buckets, onClose, onMove, onDownload }: { fil
   const typeLabel = FILE_CATEGORIES.find((item) => item.id === category)?.label ?? '其他';
   const contentType = previewContentType(file);
   return <Modal title="文件详细信息" onClose={onClose} wide>
-    <div className="file-details-heading"><div className={`file-icon ${file.isFolder ? 'folder' : getFileKind(file.name)}`}>{file.isFolder ? <Folder size={21} /> : getFileIcon(file.name)}</div><div><h3>{file.name}</h3><p>{file.isFolder ? '文件夹' : contentType} · {file.isFolder ? '—' : formatBytes(file.sizeBytes)}</p></div></div>
-    <dl className="file-detail-grid"><div><dt>项目类型</dt><dd>{typeLabel}</dd></div><div><dt>大小</dt><dd>{file.isFolder ? '—' : formatBytes(file.sizeBytes)}</dd></div><div><dt>存储桶</dt><dd>{file.isFolder ? '—' : buckets.find((bucket) => bucket.id === file.bucketId)?.name ?? '未知桶'}</dd></div><div><dt>创建时间</dt><dd>{dateTime(file.createdAt)}</dd></div><div><dt>修改时间</dt><dd>{dateTime(file.updatedAt)}</dd></div><div><dt>ETag</dt><dd>{file.etag || '无'}</dd></div><div className="detail-wide"><dt>校验值</dt><dd>{file.checksum || '无'}</dd></div><div className="detail-wide"><dt>项目 ID</dt><dd><code>{file.id}</code></dd></div></dl>
+    <div className="file-details-heading"><div className={`file-icon ${file.isFolder ? 'folder' : getFileKind(file.name)}`}>{file.isFolder ? <Folder size={21} /> : getFileIcon(file.name)}</div><div><h3>{file.name}</h3><p>{file.isFolder ? '文件夹' : contentType} · {formatBytes(file.sizeBytes)}</p></div></div>
+    <dl className="file-detail-grid"><div><dt>项目类型</dt><dd>{typeLabel}</dd></div><div><dt>大小</dt><dd>{formatBytes(file.sizeBytes)}</dd></div><div><dt>存储桶</dt><dd><FileStorageLocation file={file} buckets={buckets} /></dd></div><div><dt>创建时间</dt><dd>{dateTime(file.createdAt)}</dd></div><div><dt>修改时间</dt><dd>{dateTime(file.updatedAt)}</dd></div><div><dt>ETag</dt><dd>{file.etag || '无'}</dd></div><div className="detail-wide"><dt>校验值</dt><dd>{file.checksum || '无'}</dd></div><div className="detail-wide"><dt>项目 ID</dt><dd><code>{file.id}</code></dd></div></dl>
     <div className="modal-actions"><button className="button secondary" onClick={onClose}>关闭</button>{!file.isFolder && <button className="button secondary" onClick={onDownload}><ArrowDownToLine size={15} />下载</button>}<button className="button primary" onClick={onMove}><Move size={15} />移动到文件夹</button></div>
   </Modal>;
 }
@@ -731,7 +735,7 @@ function TrashPage() {
   const purge = useMutation({ mutationFn: (file: FileItem) => api(`/files/${file.id}/permanent`, { method: 'DELETE' }), onSuccess: () => { void queryClient.invalidateQueries({ queryKey: ['trash'] }); void queryClient.invalidateQueries({ queryKey: ['buckets'] }); void queryClient.invalidateQueries({ queryKey: ['dashboard'] }); }, onError: (e) => window.alert(`永久删除失败：${messageOf(e)}`) });
   return <><PageHeading title="回收站" subtitle="恢复误删文件，或永久删除。" actions={<RefreshButton label="刷新回收站" onRefresh={() => ensureQueriesRefreshed([trash.refetch(), buckets.refetch()])} />} />
     <div className="notice warning-notice"><ShieldCheck size={17} /><span>回收站仍占用容量。永久删除不可撤销，删除文件夹会同时删除其内容。</span></div>
-    {trash.isLoading ? <LoadingLine /> : trash.isError ? <ErrorBanner message={messageOf(trash.error)} /> : !trash.data?.length ? <div className="panel"><EmptyState icon={Trash} title="回收站是空的" description="在文件管理中删除的项目会暂存在这里，恢复前不会从 R2 中移除。" action={<Link to="/files" className="button primary">返回文件管理</Link>} /></div> : <section className="panel"><div className="panel-heading"><div><div className="panel-title">已删除项目</div><div className="panel-subtitle">{trash.data.length} 个项目</div></div></div><div className="table-scroll"><table className="data-table"><thead><tr><th>名称</th><th>原存储桶</th><th>大小</th><th>删除时间</th><th className="actions-col">操作</th></tr></thead><tbody>{trash.data.map((file) => <tr key={file.id}><td><div className="file-name-cell"><div className={`file-icon ${file.isFolder ? 'folder' : getFileKind(file.name)}`}>{file.isFolder ? <Folder size={17} /> : getFileIcon(file.name)}</div><strong>{file.name}</strong></div></td><td>{file.isFolder ? '—' : buckets.data?.find((b) => b.id === file.bucketId)?.name ?? '未知桶'}</td><td>{file.isFolder ? '—' : formatBytes(file.sizeBytes)}</td><td>{dateTime(file.deletedAt)}</td><td><div className="row-actions"><button className="button secondary small" disabled={restore.isPending} onClick={() => restore.mutate(file)}><RotateCcw size={14} />恢复</button><button className="button danger small" disabled={purge.isPending} onClick={() => { if (window.confirm(`永久删除“${file.name}”？这会删除 R2 中的实际对象，无法恢复。`)) purge.mutate(file); }}><Trash2 size={14} />永久删除</button></div></td></tr>)}</tbody></table></div></section>}
+    {trash.isLoading ? <LoadingLine /> : trash.isError ? <ErrorBanner message={messageOf(trash.error)} /> : !trash.data?.length ? <div className="panel"><EmptyState icon={Trash} title="回收站是空的" description="在文件管理中删除的项目会暂存在这里，恢复前不会从 R2 中移除。" action={<Link to="/files" className="button primary">返回文件管理</Link>} /></div> : <section className="panel"><div className="panel-heading"><div><div className="panel-title">已删除项目</div><div className="panel-subtitle">{trash.data.length} 个项目</div></div></div><div className="table-scroll"><table className="data-table"><thead><tr><th>名称</th><th>原存储桶</th><th>大小</th><th>删除时间</th><th className="actions-col">操作</th></tr></thead><tbody>{trash.data.map((file) => <tr key={file.id}><td><div className="file-name-cell"><div className={`file-icon ${file.isFolder ? 'folder' : getFileKind(file.name)}`}>{file.isFolder ? <Folder size={17} /> : getFileIcon(file.name)}</div><strong>{file.name}</strong></div></td><td><FileStorageLocation file={file} buckets={buckets.data ?? []} /></td><td>{formatBytes(file.sizeBytes)}</td><td>{dateTime(file.deletedAt)}</td><td><div className="row-actions"><button className="button secondary small" disabled={restore.isPending} onClick={() => restore.mutate(file)}><RotateCcw size={14} />恢复</button><button className="button danger small" disabled={purge.isPending} onClick={() => { if (window.confirm(`永久删除“${file.name}”？这会删除 R2 中的实际对象，无法恢复。`)) purge.mutate(file); }}><Trash2 size={14} />永久删除</button></div></td></tr>)}</tbody></table></div></section>}
   </>;
 }
 

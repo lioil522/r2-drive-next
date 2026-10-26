@@ -872,7 +872,9 @@ async function handleApi(request: Request, env: Env): Promise<Response> {
   if (permanentFileMatch && method === 'DELETE') {
     const id = requireUuid(permanentFileMatch[1]);
     const file = await internalJson<ManagedFile>(env, `/files/${id}`);
-    if (file.deletedAt == null) throw new HttpError(409, '只能永久删除回收站中的项目。', 'FILE_NOT_IN_TRASH');
+    // Stage live items internally for recursive cleanup and safe retries. This is part
+    // of permanent deletion, not a separate user Trash action, so only audit the final result.
+    if (file.deletedAt == null) await internalJson(env, `/files/${id}/trash`, { method: 'POST', body: '{}' });
     const tree = await internalJson<ManagedFile[]>(env, `/files/${id}/trash-tree`);
     const objectGroups = new Map<string, { bucketName: string; client: S3Client; keys: string[] }>();
     const bucketContexts = new Map<string, Promise<{ bucketName: string; client: S3Client }>>();

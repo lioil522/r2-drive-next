@@ -31,6 +31,8 @@ export interface FileItem {
   name: string;
   parentId: string | null;
   bucketId: string | null;
+  /** Number of R2 buckets represented by this item. Folders aggregate descendant files. */
+  bucketCount?: number;
   sizeBytes: number;
   contentType: string;
   createdAt: number;
