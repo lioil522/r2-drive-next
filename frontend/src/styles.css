@@ -247,13 +247,14 @@ code { color: var(--accent); font: 13px 'SFMono-Regular', Consolas, monospace; }
 .view-switch button.active { color: #65876b; background: #fff; box-shadow: 0 1px 4px #2c4b3212; }
 .table-scroll { width: 100%; overflow-x: auto; }
 .data-table { width: 100%; border-collapse: collapse; text-align: left; white-space: nowrap; }
-.files-table { min-width: 900px; table-layout: fixed; }
+.files-table { min-width: 1000px; table-layout: fixed; }
+/* Fixed-width leading columns keep the name and location cells adjacent; the actions column absorbs the remaining space. */
 .files-table th:nth-child(1) { width: 42px; }
-.files-table th:nth-child(2) { width: 42%; }
+.files-table th:nth-child(2) { width: 360px; }
 .files-table th:nth-child(3) { width: 150px; }
-.files-table th:nth-child(4) { width: 110px; }
-.files-table th:nth-child(5) { width: 140px; }
-.files-table th:nth-child(6) { width: 190px; }
+.files-table th:nth-child(4) { width: 100px; }
+.files-table th:nth-child(5) { width: 120px; }
+.files-table th:nth-child(6) { width: auto; }
 .data-table th { padding: 13px 18px; color: #798777; background: #fafbf9; border-bottom: 1px solid #edf1eb; font-size: 11px; font-weight: 500; }
 .data-table td { padding: 15px 18px; color: #6b7c6e; border-bottom: 1px solid #f0f3ee; font-size: 12px; }
 .data-table td > strong { color: #617362; font-weight: 550; }
@@ -728,6 +729,7 @@ code { color: var(--accent); font: 13px 'SFMono-Regular', Consolas, monospace; }
   .file-card > .row-actions .icon-button { width: 100%; min-width: 0; }
   .grid-selection { padding: 14px 15px 0; }
   .grid-selection > span { display: none; }
+  .files-table th:nth-child(2) { width: 280px; }
   .file-name { max-width: 200px; }
   .file-list-footer { padding: 14px; font-size: 9px; }
   .pending-upload { align-items: flex-start; flex-wrap: wrap; }
@@ -748,6 +750,7 @@ code { color: var(--accent); font: 13px 'SFMono-Regular', Consolas, monospace; }
   .file-view-controls { width: 100%; justify-content: flex-end; }
 }
 @media (pointer: coarse) {
+  .files-table { min-width: 1080px; }
   .row-actions .icon-button { width: 36px; height: 38px; }
   .icon-button { min-width: 34px; min-height: 34px; }
   .stack-form input, .stack-form select, .field-label select, .public-password input, .create-bucket-form input, .attach-form input, .attach-form select, .search-box input { font-size: 16px; }
