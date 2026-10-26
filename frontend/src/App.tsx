@@ -570,7 +570,7 @@ function getFileIcon(name: string) {
 }
 function BucketName({ bucketId, buckets }: { bucketId: string | null; buckets: BucketSummary[] }) {
   const bucket = buckets.find((item) => item.id === bucketId);
-  return bucket ? <span className="storage-location"><Database size={13} />{bucket.name}</span> : <span className="muted">未知桶</span>;
+  return bucket ? <span className="storage-location" title={bucket.name}><Database size={13} /><span className="storage-location-name">{bucket.name}</span></span> : <span className="muted">未知桶</span>;
 }
 function FileStorageLocation({ file, buckets }: { file: FileItem; buckets: BucketSummary[] }) {
   if (!file.isFolder) return <BucketName bucketId={file.bucketId} buckets={buckets} />;
