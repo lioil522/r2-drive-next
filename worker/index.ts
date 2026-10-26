@@ -14,6 +14,7 @@ import { assertSafeOrigin, contentDispositionFilename, HttpError, json, parseCoo
 import { planMigration, planUpload, R2_LIMITS } from './domain/storage-policy';
 import { effectiveR2Usage, fetchR2MonthlyUsage, getR2UsagePeriod, R2_FREE_LIMITS, type R2UsageCounts } from './services/r2-usage';
 import { assertAccountR2UsageAllowed, R2_USAGE_GUARD_RATIO } from './services/r2-usage-guard';
+import { fetchPlatformUsage, getUtcDayWindow, getUtcMonthWindow, PLATFORM_FREE_LIMITS, type PlatformUsageMetric } from './services/platform-usage';
 
 export { DriveCatalog, JobCoordinator };
 
@@ -468,6 +469,37 @@ async function handleApi(request: Request, env: Env): Promise<Response> {
     return json({ ...state, limits: R2_FREE_LIMITS, guardRatio: R2_USAGE_GUARD_RATIO,
       effectiveClassARequests: effective?.classA ?? 0, effectiveClassBRequests: effective?.classB ?? 0,
       locked: Boolean(effective && (effective.classA >= Math.floor(R2_FREE_LIMITS.classA * R2_USAGE_GUARD_RATIO) || effective.classB >= Math.floor(R2_FREE_LIMITS.classB * R2_USAGE_GUARD_RATIO))) });
+  }
+  const accountPlatformUsageMatch = /^\/api\/accounts\/([0-9a-f-]{36})\/platform-usage$/.exec(path);
+  if (accountPlatformUsageMatch && method === 'GET') {
+    const id = requireUuid(accountPlatformUsageMatch[1]);
+    const account = await getAccount(env, id);
+    const now = Date.now();
+    const base = {
+      accountId: account.account_id, accountName: account.name,
+      tokenConfigured: Boolean(account.analytics_token_ciphertext), limits: PLATFORM_FREE_LIMITS,
+    };
+    const empty = (message: string): PlatformUsageMetric => ({ value: null, error: message });
+    let payload;
+    if (!account.analytics_token_ciphertext) {
+      const message = '尚未配置 Analytics Token。请先在“账号与存储桶”中为该账号添加只读 Token。';
+      payload = {
+        dayKey: getUtcDayWindow(now).key, monthKey: getUtcMonthWindow(now).key, refreshedAt: 0,
+        requests: empty(message), observabilityEvents: empty(message), buildMinutes: empty(message),
+      };
+    } else {
+      try {
+        const token = await decryptJson<string>(account.analytics_token_ciphertext, env.ENCRYPTION_KEY);
+        payload = await fetchPlatformUsage(account.account_id, token, now);
+      } catch (error) {
+        const message = error instanceof Error ? error.message : '查询 Workers & Pages 用量失败。';
+        payload = {
+          dayKey: getUtcDayWindow(now).key, monthKey: getUtcMonthWindow(now).key, refreshedAt: now,
+          requests: empty(message), observabilityEvents: empty(message), buildMinutes: empty(message),
+        };
+      }
+    }
+    return json({ ...base, ...payload });
   }
   if (path === '/api/accounts' && method === 'POST') {
     const input = await readJson<{ name: string; accountId: string; accessKeyId: string; secretAccessKey: string; analyticsToken?: string; usageCycleDay?: number }>(request);

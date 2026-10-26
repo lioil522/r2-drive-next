@@ -467,6 +467,38 @@ code { color: var(--accent); font: 13px 'SFMono-Regular', Consolas, monospace; }
 .account-settings-panel { max-width: 680px; }
 .account-settings-body { padding: 0 23px 25px; }
 .account-settings-actions { display: flex; justify-content: flex-end; }
+.platform-usage-panel { max-width: 980px; margin-top: 22px; }
+.platform-usage-body { display: flex; flex-direction: column; gap: 14px; padding: 20px 23px 4px; }
+.platform-account { min-width: 0; padding: 16px; background: #fbfcf8; border: 1px solid #edf1e7; border-radius: 11px; }
+.platform-account-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; margin-bottom: 14px; }
+.platform-account-head > div { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.platform-account-head strong { color: #526a52; font-size: 14px; font-weight: 600; overflow-wrap: anywhere; }
+.platform-account-head span { color: #97a38f; font-size: 10px; overflow-wrap: anywhere; }
+.platform-account-meta { flex: 0 0 auto; max-width: 46%; text-align: right; line-height: 1.7; }
+.platform-metric-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+.platform-metric { min-width: 0; padding: 12px; background: #fff; border: 1px solid #eef2e9; border-radius: 9px; }
+.platform-metric-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; color: #809277; font-size: 11px; }
+.platform-metric-head > span { flex: 0 1 auto; overflow-wrap: anywhere; }
+.platform-metric-head strong { color: #6f8a68; font-size: 15px; font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.platform-metric-head strong small { font-size: 9px; font-weight: 500; }
+.platform-metric-head strong em { color: #9aa98b; font-size: 9px; font-style: normal; font-weight: 400; }
+.platform-metric-track { height: 5px; margin: 10px 0 8px; overflow: hidden; background: #edf1e7; border-radius: 99px; }
+.platform-metric-track span { display: block; height: 100%; background: #99b08a; border-radius: inherit; transition: width .2s ease; }
+.platform-metric-track span.near-limit { background: #c7aa79; }
+.platform-metric small { display: block; color: #a4ae99; font-size: 9px; line-height: 1.7; overflow-wrap: anywhere; }
+.platform-metric small.platform-metric-error { color: #bd926c; }
+.platform-token-missing { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 12px; color: #a1865a; background: #faf7ed; border: 1px solid #eee6d3; border-radius: 9px; font-size: 11px; line-height: 1.7; }
+.platform-token-missing span { flex: 1 1 220px; min-width: 0; }
+.platform-token-missing a { color: var(--accent); font-weight: 600; }
+.platform-usage-notes { padding: 10px 23px 20px; }
+.platform-usage-notes .help-details { font-size: 10px; }
+@media (max-width: 900px) { .platform-metric-grid { grid-template-columns: minmax(0, 1fr); } }
+@media (max-width: 650px) {
+  .platform-usage-body { padding: 16px 16px 4px; }
+  .platform-usage-notes { padding: 8px 16px 16px; }
+  .platform-account-head { flex-direction: column; }
+  .platform-account-meta { max-width: none; text-align: left; }
+}
 
 /* Dialogs and forms */
 .modal-backdrop { position: fixed; inset: 0; z-index: 100; display: flex; align-items: center; justify-content: center; padding: 24px; background: #183b2c59; backdrop-filter: blur(5px); animation: fade-in .15s ease; }

@@ -29,6 +29,12 @@ interface R2UsageView {
   effectiveClassARequests: number; effectiveClassBRequests: number; guardRatio: number;
   limits: { classA: number; classB: number }; snapshot: R2UsageSnapshotView | null; error?: string | null;
 }
+interface PlatformUsageMetricView { value: number | null; error: string | null }
+interface PlatformUsageView {
+  accountId: string; accountName: string; tokenConfigured: boolean; dayKey: string; monthKey: string; refreshedAt: number;
+  limits: { dailyRequests: number; dailyObservabilityEvents: number; monthlyBuildMinutes: number };
+  requests: PlatformUsageMetricView; observabilityEvents: PlatformUsageMetricView; buildMinutes: PlatformUsageMetricView;
+}
 function countText(value: number): string { return Math.max(0, Math.trunc(value || 0)).toLocaleString(); }
 function requestPercent(value: number, limit: number): number { return limit <= 0 ? 0 : Math.min(100, Math.max(0, value / limit * 100)); }
 interface Breadcrumb { id: string | null; name: string }
@@ -934,6 +940,73 @@ function SharesPage() {
   </>;
 }
 
+function PlatformUsageMetricCard({ label, note, metric, limit, unit }: { label: string; note: string; metric: PlatformUsageMetricView; limit: number; unit: string }) {
+  const value = metric.value;
+  const ratio = value === null || limit <= 0 ? 0 : Math.min(100, value / limit * 100);
+  const limitText = unit === '分钟' ? limit.toLocaleString() : countText(limit);
+  const display = value === null ? '' : unit === '分钟' ? value.toFixed(1) : countText(value);
+  return <div className="platform-metric">
+    <div className="platform-metric-head"><span>{label}</span>{value === null ? <Pill tone="warning">无数据</Pill> : <strong>{display}<small> {unit}</small><em> / {limitText}</em></strong>}</div>
+    <div className="platform-metric-track"><span className={ratio >= 80 ? 'near-limit' : ''} style={{ width: `${ratio}%` }} /></div>
+    <small className={metric.error ? 'platform-metric-error' : ''}>{metric.error ?? `${note} · 免费额度 ${limitText} ${unit}`}</small>
+  </div>;
+}
+
+function PlatformUsagePanel() {
+  const queryClient = useQueryClient();
+  const accounts = useQuery({ queryKey: ['accounts'], queryFn: () => api<AccountSummary[]>('/accounts') });
+  const idsKey = (accounts.data ?? []).map((account) => account.id).join(',');
+  const usages = useQuery({
+    queryKey: ['platform-usage', idsKey],
+    queryFn: async () => Object.fromEntries(await Promise.all((accounts.data ?? []).map(async (account) => [account.id, await api<PlatformUsageView>(`/accounts/${account.id}/platform-usage`)] as const))),
+    enabled: accounts.data !== undefined && (accounts.data?.length ?? 0) > 0,
+    staleTime: 2 * 60_000,
+    refetchInterval: 10 * 60_000,
+  });
+  const refresh = useMutation({
+    mutationFn: async () => {
+      const values = await Promise.all((accounts.data ?? []).map(async (account) => [account.id, await api<PlatformUsageView>(`/accounts/${account.id}/platform-usage`)] as const));
+      queryClient.setQueryData(['platform-usage', idsKey], Object.fromEntries(values));
+    },
+    onError: (cause) => window.alert(`刷新 Workers & Pages 用量失败：${messageOf(cause)}`),
+  });
+  return <section className="panel platform-usage-panel">
+    <div className="panel-heading">
+      <div><div className="panel-title">Workers &amp; Pages 用量</div><div className="panel-subtitle">只读参考，不影响 R2 用量保护；复用各账号已保存的 Analytics Token。</div></div>
+      <button className="button secondary small" type="button" onClick={() => refresh.mutate()} disabled={refresh.isPending || accounts.isLoading || !accounts.data?.length}>
+        {refresh.isPending ? <LoaderCircle className="spin" size={15} /> : <RefreshCw size={15} />}{refresh.isPending ? '正在刷新…' : '刷新用量'}
+      </button>
+    </div>
+    <div className="platform-usage-body">
+      {usages.isError && <ErrorBanner message={`读取 Workers & Pages 用量失败：${messageOf(usages.error)}`} />}
+      {accounts.isLoading || (Boolean(accounts.data?.length) && usages.isLoading) ? <LoadingLine /> : !accounts.data?.length ? <EmptyState icon={Cloud} title="还没有连接 R2 账号" description="连接账号并保存 Analytics Token 后，即可查看 Workers & Pages 的请求、日志事件和构建分钟用量。" action={<Link to="/accounts" className="button primary">前往账号与存储桶</Link>} /> : accounts.data.map((account) => {
+        const usage = usages.data?.[account.id];
+        if (!usage) return <article className="platform-account" key={account.id}><div className="platform-account-head"><div><strong>{account.name}</strong><span>{account.accountId}</span></div><Pill tone="warning">{usages.isError ? '读取失败' : '读取中'}</Pill></div></article>;
+        return <article className="platform-account" key={account.id}>
+          <div className="platform-account-head">
+            <div><strong>{account.name}</strong><span>{account.accountId}</span></div>
+            {usage.tokenConfigured ? <span className="platform-account-meta">{usage.refreshedAt ? `更新于 ${new Date(usage.refreshedAt).toLocaleString()}` : '尚未刷新'}<br />UTC 日 {usage.dayKey} · 月 {usage.monthKey}</span> : <Pill tone="warning">未配置 Token</Pill>}
+          </div>
+          {!usage.tokenConfigured ? <div className="platform-token-missing"><KeyRound size={15} /><span>该账号未配置 Analytics Token，无法读取 Workers &amp; Pages 用量。</span><Link to="/accounts">前往配置</Link></div> : <div className="platform-metric-grid">
+            <PlatformUsageMetricCard label="今日请求数" note="Workers + Pages Functions" metric={usage.requests} limit={usage.limits.dailyRequests} unit="次" />
+            <PlatformUsageMetricCard label="今日日志事件" note="Workers Logs 观测事件" metric={usage.observabilityEvents} limit={usage.limits.dailyObservabilityEvents} unit="条" />
+            <PlatformUsageMetricCard label="本月构建分钟" note="Workers Builds" metric={usage.buildMinutes} limit={usage.limits.monthlyBuildMinutes} unit="分钟" />
+          </div>}
+        </article>;
+      })}
+    </div>
+    <div className="platform-usage-notes"><HelpDetails title="数据来源与权限">
+      <p>面板复用各账号“用量保护”中保存的 Analytics Token，不会额外保存新令牌，也不会拦截任何 R2 操作。每个指标独立查询，部分权限缺失时其余指标仍可显示。</p>
+      <ul>
+        <li>请求数：Account Analytics → Read，统计 Workers 与 Pages Functions 的当日调用。</li>
+        <li>日志事件：需要 Workers Observability → Write；统计 Workers Logs 当日事件，与请求数不是同一指标。</li>
+        <li>构建分钟：来自 Workers Builds 分析数据集，按 UTC 自然月统计；该数据集可能暂未对该账号开放。</li>
+        <li>免费额度仅作参考：请求 100,000 次/日、日志事件 200,000 条/日、构建 3,000 分钟/月，请以 Cloudflare 账单为准。</li>
+      </ul>
+    </HelpDetails></div>
+  </section>;
+}
+
 function AccountSettingsPage({ user, onUserChange }: { user: User; onUserChange: (user: User) => void }) {
   const queryClient = useQueryClient();
   const [username, setUsername] = useState(user.username);
@@ -978,6 +1051,7 @@ function AccountSettingsPage({ user, onUserChange }: { user: User; onUserChange:
         </form>
       </div>
     </section>
+    <PlatformUsagePanel />
   </>;
 }
 
