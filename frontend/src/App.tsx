@@ -16,6 +16,7 @@ import FilePreview from './preview/FilePreview';
 import { getPreviewKind, previewContentType } from './preview/utils';
 import ThemeToggle from './ThemeToggle';
 import HelpDetails from './HelpDetails';
+import { uploadProgressView, type UploadBatch, type UploadProgress } from './upload-progress';
 
 interface User { username: string }
 interface Dashboard { accounts: number; buckets: number; files: number; quotaBytes: number; usedBytes: number; reservedBytes: number; activeJobs: number }
@@ -326,7 +327,9 @@ function FilesPage() {
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   useEffect(() => { setSelectedIds([]); }, [parentId, search, category]);
   const [error, setError] = useState('');
-  const [uploadProgress, setUploadProgress] = useState<{ name: string; loaded: number; total: number; status: string; strategy?: UploadSession['strategy'] } | null>(null);
+  const [uploadProgress, setUploadProgress] = useState<UploadProgress | null>(null);
+  const [uploadBatch, setUploadBatch] = useState<UploadBatch | null>(null);
+  const uploadBatchRef = useRef<UploadBatch | null>(null);
   const [resumeId, setResumeId] = useState<string | null>(null);
   const uploadAbortController = useRef<AbortController | null>(null);
   useEffect(() => {
@@ -460,7 +463,8 @@ function FilesPage() {
       setUploadProgress({ name: file.name, loaded: file.size, total: file.size, status: '正在校验并提交…', strategy: session.strategy });
       await api(`/uploads/${session.id}/complete`, { method: 'POST', body: '{}' });
     }
-    setUploadProgress(null);
+    // In a batch the panel stays visible so the aggregate bar keeps its position.
+    if (!uploadBatchRef.current) setUploadProgress(null);
     await Promise.all([
       queryClient.invalidateQueries({ queryKey: ['files'] }), queryClient.invalidateQueries({ queryKey: ['buckets'] }),
       queryClient.invalidateQueries({ queryKey: ['dashboard'] }), queryClient.invalidateQueries({ queryKey: ['uploads'] }),
@@ -472,8 +476,30 @@ function FilesPage() {
     if (!filesSelected?.length || uploadLock.current) return;
     const batch = Array.from(filesSelected);
     uploadLock.current = true; setUploadBusy(true); setNotice('');
+    // Multiple files share one bar: completedBytes holds finished files, so switching
+    // files only swaps the suffix instead of resetting the visible percentage.
+    const batchState: UploadBatch | null = !existingId && batch.length > 1
+      ? { count: batch.length, index: 1, totalBytes: batch.reduce((sum, file) => sum + file.size, 0), completedBytes: 0 }
+      : null;
+    uploadBatchRef.current = batchState;
+    setUploadBatch(batchState);
     try {
-      for (const file of batch) await runUpload(file, existingId);
+      for (let i = 0; i < batch.length; i++) {
+        if (batchState && i === 0) {
+          setUploadProgress({ name: batch[i].name, loaded: 0, total: batch[i].size, status: '正在准备上传…' });
+        }
+        await runUpload(batch[i], existingId);
+        if (batchState && i + 1 < batch.length) {
+          batchState.completedBytes += batch[i].size;
+          batchState.index = i + 2;
+          uploadBatchRef.current = { ...batchState };
+          setUploadBatch(uploadBatchRef.current);
+          // Hands the finished bytes over to the aggregate before the next file reports
+          // its own zero, keeping the percentage monotonic across the hand-off.
+          setUploadProgress({ name: batch[i + 1].name, loaded: 0, total: batch[i + 1].size, status: '正在准备上传…' });
+        }
+      }
+      setUploadProgress(null);
       setNotice(`已上传 ${batch.length} 个文件。`);
     } catch (e) {
       if (e instanceof DOMException && e.name === 'AbortError') {
@@ -485,6 +511,7 @@ function FilesPage() {
     finally {
       uploadAbortController.current = null;
       uploadLock.current = false; setUploadBusy(false); setResumeId(null);
+      uploadBatchRef.current = null; setUploadBatch(null);
       if (fileInput.current) fileInput.current.value = '';
       if (resumeInput.current) resumeInput.current.value = '';
     }
@@ -499,6 +526,9 @@ function FilesPage() {
     return <div className="row-actions">{!file.isFolder && <><button className="icon-button" title="查看详情" aria-label={`查看 ${file.name} 的详情`} onClick={() => setDetailsFile(file)}><Eye size={16} /></button><button className="icon-button" title="下载" disabled={file.status !== 'ready'} onClick={() => void doDownload(file)}><ArrowDownToLine size={16} /></button></>}<button className="icon-button" title={file.isFolder ? '分享文件夹' : '分享'} disabled={file.status !== 'ready'} onClick={() => setSharingFile(file)}><Share2 size={16} /></button>{!file.isFolder && <button className="icon-button" title="跨账号迁移" disabled={file.status !== 'ready'} onClick={() => setMovingFile(file)}><ArrowRightLeft size={16} /></button>}<button className="icon-button" title="移动到文件夹" disabled={file.status !== 'ready'} onClick={() => setMovingToFolder([file])}><Move size={16} /></button><button className="icon-button danger-hover" title="删除选项" aria-label={`删除 ${file.name}`} disabled={file.status !== 'ready'} onClick={() => setDeletingItems([file])}><Trash2 size={16} /></button></div>;
   }
 
+  const activeBatch = uploadBatch && uploadBatch.count > 1 ? uploadBatch : null;
+  const shownUpload = uploadProgress ? uploadProgressView(uploadProgress, activeBatch) : null;
+
   return <div className="files-workspace">
     <PageHeading title="我的文件" subtitle="管理、预览和分享文件。" actions={<><button className="button secondary" onClick={() => setFolderDialog(true)}><FolderPlus size={16} />新建文件夹</button><button className="button primary" disabled={uploadBusy} onClick={() => fileInput.current?.click()}>{uploadBusy ? <LoaderCircle className="spin" size={16} /> : <UploadCloud size={16} />}{uploadBusy ? '正在上传…' : '上传文件'}</button><input ref={fileInput} className="visually-hidden" aria-label="选择上传文件" type="file" multiple disabled={uploadBusy} onChange={(e) => void onFilesSelected(e.target.files)} /><input ref={resumeInput} className="visually-hidden" aria-label="选择续传文件" type="file" disabled={uploadBusy} onChange={(e) => void onFilesSelected(e.target.files, resumeId ?? undefined)} /></>} />
     {error && <ErrorBanner message={error} />}
@@ -510,7 +540,7 @@ function FilesPage() {
       <span className="file-category-hint">{filtered.length} 个项目</span>
     </div>
     {selectedIds.length > 0 && <div className="bulk-toolbar"><span>已选择 <strong>{selectedIds.length}</strong> 项</span><button className="button secondary small" onClick={() => { const chosen = filtered.filter((file) => selectedIds.includes(file.id)); setMovingToFolder(chosen); }}><Move size={14} />移动到文件夹</button><button className="button danger small" onClick={() => { const chosen = filtered.filter((file) => selectedIds.includes(file.id)); if (chosen.length) setDeletingItems(chosen); }} disabled={deleteChoiceMutation.isPending}><Trash2 size={14} />删除所选</button><button className="button ghost small" onClick={() => setSelectedIds([])}>取消选择</button></div>}
-    {uploadProgress && <div className="upload-progress-panel"><div className="upload-progress-icon"><UploadCloud size={18} /></div><div className="upload-progress-body"><div className="upload-progress-top"><strong>{uploadProgress.name}</strong><span>{uploadProgress.status}</span></div><div className="progress-track"><span style={{ width: `${percent(uploadProgress.loaded, uploadProgress.total)}%` }} /></div><div className="upload-progress-bottom"><span>{formatBytes(uploadProgress.loaded)} / {formatBytes(uploadProgress.total)}</span><span>{Math.round(percent(uploadProgress.loaded, uploadProgress.total))}%</span></div></div>{uploadAbortController.current ? <button type="button" className="button secondary small" onClick={() => uploadAbortController.current?.abort()}>暂停</button> : uploadBusy && uploadProgress.strategy === 'single' ? <span className="upload-pause-hint">普通上传不支持暂停</span> : null}</div>}
+    {uploadProgress && shownUpload && <div className="upload-progress-panel"><div className="upload-progress-icon"><UploadCloud size={18} /></div><div className="upload-progress-body"><div className="upload-progress-top"><strong>{activeBatch ? `正在上传 ${activeBatch.index}/${activeBatch.count} 个文件` : uploadProgress.name}</strong><span title={activeBatch ? `${uploadProgress.name} · ${uploadProgress.status}` : uploadProgress.status}>{activeBatch ? `${uploadProgress.name} · ${uploadProgress.status}` : uploadProgress.status}</span></div><div className="progress-track"><span style={{ width: `${percent(shownUpload.loaded, shownUpload.total)}%` }} /></div><div className="upload-progress-bottom"><span>{formatBytes(shownUpload.loaded)} / {formatBytes(shownUpload.total)}</span><span>{Math.round(percent(shownUpload.loaded, shownUpload.total))}%</span></div></div>{uploadAbortController.current ? <button type="button" className="button secondary small" onClick={() => uploadAbortController.current?.abort()}>暂停</button> : uploadBusy && uploadProgress.strategy === 'single' ? <span className="upload-pause-hint">普通上传不支持暂停</span> : null}</div>}
     {(uploads.data ?? []).filter((upload) => upload.parentId === parentId && !['complete', 'aborted'].includes(upload.status)).length > 0 && <div className="pending-upload-list">{(uploads.data ?? []).filter((upload) => upload.parentId === parentId && !['complete', 'aborted'].includes(upload.status)).map((upload) => <div className="pending-upload" key={upload.id}><div className="pending-upload-icon"><File size={16} /></div><div className="pending-upload-meta"><strong>{upload.name}</strong><span>{formatBytes(upload.sizeBytes)} · {upload.strategy === 'multipart' ? '支持断点续传' : '普通上传'} · {upload.status}</span></div><div className="pending-actions">{upload.strategy === 'multipart' && ['uploading', 'verifying'].includes(upload.status) && <button className="button secondary small" onClick={() => { setResumeId(upload.id); resumeInput.current?.click(); }}>{upload.status === 'verifying' ? '恢复提交' : '选择文件续传'}</button>}<button className="icon-button danger-hover" title="取消上传" onClick={() => abortMutation.mutate(upload.id)}><X size={16} /></button></div></div>)}</div>}
     <section className="panel file-panel">
       <div className="panel-heading"><div><div className="panel-title">{crumbs[crumbs.length - 1].name}<span className="count-chip">{filtered.length}</span></div><div className="panel-subtitle">让每一份文件，都有迹可循</div></div><div className="file-view-controls"><select aria-label="文件排序方式" value={sort} onChange={(event) => setSort(event.target.value as FileSort)}><option value="updated">最近更新</option><option value="name">名称 A–Z</option><option value="size">大小优先</option></select><div className="view-switch" role="group" aria-label="文件视图"><button className={view === 'list' ? 'active' : ''} aria-label="列表视图" aria-pressed={view === 'list'} onClick={() => setView('list')}><List size={17} /></button><button className={view === 'grid' ? 'active' : ''} aria-label="网格视图" aria-pressed={view === 'grid'} onClick={() => setView('grid')}><LayoutGrid size={16} /></button></div><RefreshButton label="刷新文件" compact onRefresh={() => ensureQueriesRefreshed([files.refetch(), uploads.refetch(), folders.refetch()])} /></div></div>

@@ -339,6 +339,7 @@ code { color: var(--accent); font: 13px 'SFMono-Regular', Consolas, monospace; }
 .upload-progress-top, .upload-progress-bottom { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
 .upload-progress-top strong { overflow: hidden; font-size: 12px; font-weight: 550; text-overflow: ellipsis; white-space: nowrap; }
 .upload-progress-top span, .upload-progress-bottom { color: #93a18f; font-size: 10px; }
+.upload-progress-top span { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .upload-pause-hint { color: var(--muted); font-size: 10px; white-space: nowrap; }
 .upload-progress-body .progress-track { margin-top: 12px; }
 .upload-progress-bottom { margin-top: 8px; }
