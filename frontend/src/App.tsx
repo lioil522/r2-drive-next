@@ -17,26 +17,14 @@ import { getPreviewKind, previewContentType } from './preview/utils';
 import ThemeToggle from './ThemeToggle';
 import HelpDetails from './HelpDetails';
 import { uploadProgressView, type UploadBatch, type UploadProgress } from './upload-progress';
+import OverviewAccountUsage from './OverviewAccountUsage';
+import type { R2UsageSnapshotView, R2UsageView } from './account-usage';
 
 interface User { username: string }
 interface Dashboard { accounts: number; buckets: number; files: number; quotaBytes: number; usedBytes: number; reservedBytes: number; activeJobs: number }
 interface ProviderBucket { name: string; createdAt: number | null }
 interface ShareRow { id: string; file_id: string; file_name: string; is_folder: number; expires_at: number | null; max_downloads: number | null; downloads: number; created_at: number; revoked_at: number | null; password_protected: boolean; url: string | null }
 interface TransferEvent { id: string; type: string; file_id: string; file_name: string; status: string; size_bytes: number; created_at: number; completed_at: number | null; error: string | null }
-interface R2UsageSnapshotView { periodStart: string; classARequests: number; classBRequests: number; unclassifiedRequests: number; refreshedAt: number; lastError?: string | null }
-interface R2UsageView {
-  accountId: string; accountName: string; tokenConfigured: boolean; cycleDay: number; guardEnabled: boolean; locked: boolean;
-  effectiveClassARequests: number; effectiveClassBRequests: number; guardRatio: number;
-  limits: { classA: number; classB: number }; snapshot: R2UsageSnapshotView | null; error?: string | null;
-}
-interface PlatformUsageMetricView { value: number | null; error: string | null }
-interface PlatformUsageView {
-  accountId: string; accountName: string; tokenConfigured: boolean; dayKey: string; monthKey: string; refreshedAt: number;
-  limits: { dailyRequests: number; dailyObservabilityEvents: number; monthlyBuildMinutes: number };
-  requests: PlatformUsageMetricView; observabilityEvents: PlatformUsageMetricView; buildMinutes: PlatformUsageMetricView;
-}
-function countText(value: number): string { return Math.max(0, Math.trunc(value || 0)).toLocaleString(); }
-function requestPercent(value: number, limit: number): number { return limit <= 0 ? 0 : Math.min(100, Math.max(0, value / limit * 100)); }
 interface Breadcrumb { id: string | null; name: string }
 
 function messageOf(error: unknown): string {
@@ -249,7 +237,7 @@ function OverviewPage({ user }: { user: User }) {
   const buckets = useQuery({ queryKey: ['buckets'], queryFn: () => api<BucketSummary[]>('/buckets') });
   const data = dashboard.data;
   return <>
-    <PageHeading title={`你好，${user.username}`} subtitle="查看存储容量与空间动态。" actions={<><RefreshButton label="刷新数据" onRefresh={() => queryClient.invalidateQueries({}, { throwOnError: true })} /><Link to="/files" className="button primary"><Folder size={16} />打开我的文件</Link></>} />
+    <PageHeading title={`你好，${user.username}`} subtitle="查看存储容量、账号用量与空间动态。" actions={<><RefreshButton label="刷新数据" onRefresh={() => queryClient.invalidateQueries({}, { throwOnError: true })} /><Link to="/files" className="button primary"><Folder size={16} />打开我的文件</Link></>} />
     {dashboard.isError && <ErrorBanner message={messageOf(dashboard.error)} />}
     <div className="metric-grid">
       <MetricCard icon={Database} label="已连接账号" value={data?.accounts ?? '—'} note={`${data?.buckets ?? '—'} 个已挂载存储桶`} accent="blue" />
@@ -257,6 +245,7 @@ function OverviewPage({ user }: { user: User }) {
       <MetricCard icon={Cloud} label="已用容量" value={data ? formatBytes(data.usedBytes) : '—'} note={data ? `总配额 ${formatBytes(data.quotaBytes)}` : '等待容量数据'} accent="green" />
       <MetricCard icon={Activity} label="运行中任务" value={data?.activeJobs ?? '—'} note={data ? `当前预占 ${formatBytes(data.reservedBytes)}` : '等待任务数据'} accent="amber" />
     </div>
+    <OverviewAccountUsage />
     <div className="section-title-row overview-section-title"><h2>空间动态</h2></div>
     <section className="panel capacity-panel"><div className="panel-heading"><div><div className="panel-title">存储池容量</div><div className="panel-subtitle">按挂载的 R2 桶汇总</div></div><Link to="/accounts" className="text-link">管理存储桶 <ChevronRight size={15} /></Link></div>
       {buckets.isLoading ? <LoadingLine /> : buckets.isError ? <ErrorBanner message={messageOf(buckets.error)} /> : !buckets.data?.length ? <EmptyState icon={Database} title="还没有存储桶" description="连接 R2 账号并挂载存储桶即可使用。" action={<Link className="button primary small" to="/accounts">连接账号<ArrowRight size={14} /></Link>} /> : <div className="capacity-list">{buckets.data.slice(0, 4).map((bucket) => <BucketCapacity key={bucket.id} bucket={bucket} />)}</div>}
@@ -707,21 +696,19 @@ function AccountsPage() {
   const queryClient = useQueryClient();
   const accounts = useQuery({ queryKey: ['accounts'], queryFn: () => api<AccountSummary[]>('/accounts') });
   const buckets = useQuery({ queryKey: ['buckets'], queryFn: () => api<BucketSummary[]>('/buckets') });
-  const accountIdsKey = (accounts.data ?? []).map((account) => account.id).join(',');
-  const accountUsages = useQuery({
-    queryKey: ['account-usage', accountIdsKey],
-    queryFn: async () => Object.fromEntries(await Promise.all((accounts.data ?? []).map(async (account) => [account.id, await api<R2UsageView>(`/accounts/${account.id}/usage`)] as const))),
-    enabled: accounts.data !== undefined && (accounts.data?.length ?? 0) > 0,
-    refetchInterval: 5 * 60_000,
-  });
   const [usageAccountId, setUsageAccountId] = useState('');
   const [analyticsToken, setAnalyticsToken] = useState('');
   const [usageCycleDay, setUsageCycleDay] = useState('1');
   const usageAccount = accounts.data?.find((account) => account.id === usageAccountId) ?? null;
-  const selectedUsage = accountUsages.data?.[usageAccountId];
+  const usageQuery = useQuery({
+    queryKey: ['account-usage', usageAccountId],
+    queryFn: () => api<R2UsageView>(`/accounts/${usageAccountId}/usage`),
+    enabled: Boolean(usageAccount),
+  });
+  const selectedUsage = usageQuery.data;
   const usageProtectionMutation = useMutation({
     mutationFn: () => api<{ ok: boolean; tokenConfigured: boolean; cycleDay: number; locked?: boolean; snapshot?: R2UsageSnapshotView }>(`/accounts/${usageAccountId}/usage-protection`, jsonBody({ token: analyticsToken.trim() || undefined, cycleDay: Number(usageCycleDay) })),
-    onSuccess: (result) => { setAnalyticsToken(''); setUsageCycleDay(String(result.cycleDay)); void queryClient.invalidateQueries({ queryKey: ['accounts'] }); void queryClient.invalidateQueries({ queryKey: ['account-usage'] }); window.alert(result.tokenConfigured ? `用量保护已启用。周期起始日：每月 ${result.cycleDay} 日 UTC；${result.locked ? '当前用量已达到保护线，R2 操作将被拦截。' : '已获取当前周期用量。'}` : '用量保护未启用，因为没有配置 Analytics Token。'); },
+    onSuccess: (result) => { setAnalyticsToken(''); setUsageCycleDay(String(result.cycleDay)); void queryClient.invalidateQueries({ queryKey: ['accounts'] }); void queryClient.invalidateQueries({ queryKey: ['account-usage'] }); void queryClient.invalidateQueries({ queryKey: ['platform-usage'] }); window.alert(result.tokenConfigured ? `用量保护已启用。周期起始日：每月 ${result.cycleDay} 日 UTC；${result.locked ? '当前用量已达到保护线，R2 操作将被拦截。' : '已获取当前周期用量。'}` : '用量保护未启用，因为没有配置 Analytics Token。'); },
     onError: (e) => window.alert(`保存用量保护失败：${messageOf(e)}`),
   });
   const usageRefreshMutation = useMutation({
@@ -731,7 +718,7 @@ function AccountsPage() {
   });
   const disableUsageProtectionMutation = useMutation({
     mutationFn: () => api(`/accounts/${usageAccountId}/usage-protection`, jsonBody({ enabled: false, cycleDay: Number(usageCycleDay) })),
-    onSuccess: () => { void queryClient.invalidateQueries({ queryKey: ['accounts'] }); void queryClient.invalidateQueries({ queryKey: ['account-usage'] }); setAnalyticsToken(''); window.alert('用量保护已关闭。该账号不会再根据本系统的月度用量自动拦截操作。'); },
+    onSuccess: () => { void queryClient.invalidateQueries({ queryKey: ['accounts'] }); void queryClient.invalidateQueries({ queryKey: ['account-usage'] }); void queryClient.invalidateQueries({ queryKey: ['platform-usage'] }); setAnalyticsToken(''); window.alert('用量保护已关闭。该账号不会再根据本系统的月度用量自动拦截操作。'); },
     onError: (e) => window.alert(`关闭用量保护失败：${messageOf(e)}`),
   });
   const [showConnect, setShowConnect] = useState(false);
@@ -757,6 +744,17 @@ function AccountsPage() {
       navigate(location.pathname, { replace: true, state: null });
     }
   }, [location.pathname, location.state, navigate]);
+  useEffect(() => {
+    const routeState = location.state;
+    if (typeof routeState !== 'object' || routeState === null || !('openUsageAccountId' in routeState) || !accounts.data) return;
+    const account = accounts.data.find((item) => item.id === routeState.openUsageAccountId);
+    if (account) {
+      setUsageAccountId(account.id);
+      setUsageCycleDay(String(account.usageCycleDay ?? 1));
+      setAnalyticsToken('');
+    }
+    navigate(location.pathname, { replace: true, state: null });
+  }, [accounts.data, location.pathname, location.state, navigate]);
   const connectMutation = useMutation({ mutationFn: () => api<{ account: AccountSummary; providerBuckets: ProviderBucket[] }>('/accounts', jsonBody({ name: accountName, accountId, accessKeyId, secretAccessKey, analyticsToken: connectAnalyticsToken.trim() || undefined, usageCycleDay: Number(connectUsageCycleDay) })), onSuccess: (response) => { setAttachedAccountId(response.account.id); setProviderBuckets(response.providerBuckets); setBucketName(''); setBucketPickerOnly(true); setAccountId(''); setAccessKeyId(''); setSecretAccessKey(''); setConnectAnalyticsToken(''); setConnectUsageCycleDay('1'); setAccountName(response.account.name); setError(''); void queryClient.invalidateQueries({ queryKey: ['accounts'] }); void queryClient.invalidateQueries({ queryKey: ['account-usage'] }); }, onError: (e) => setError(messageOf(e)) });
   const remoteBucketsMutation = useMutation({ mutationFn: async (id: string) => ({ id, ...(await api<{ buckets: ProviderBucket[] }>(`/accounts/${id}/remote-buckets`)) }), onSuccess: (response) => { setAttachedAccountId(response.id); setProviderBuckets(response.buckets); setBucketName(''); setNewBucketName(''); setBucketCreatedNotice(''); setBucketPickerOnly(true); setAttachNotice(''); setError(''); setShowConnect(true); }, onError: (e) => { setError(messageOf(e)); window.alert(`读取 R2 存储桶失败：${messageOf(e)}`); } });
   const attachMutation = useMutation({ mutationFn: () => api<{ corsConfigured?: boolean; corsOrigin?: string; corsError?: string }>('/buckets', jsonBody({ accountId: attachedAccountId, name: bucketName, quotaBytes: Math.round(Number(quotaGb) * 1024 ** 3) })), onSuccess: (response) => { setBucketName(''); setBucketCreatedNotice(''); setAttachNotice(response.corsConfigured ? `桶已挂载，并已自动配置 CORS（${response.corsOrigin}）。` : `桶已挂载，但自动配置 CORS 未成功：${response.corsError ?? '未知错误'}。挂载完成后可在“已挂载存储桶”列表点击盾牌图标重试。`); setError(''); void queryClient.invalidateQueries({ queryKey: ['buckets'] }); void queryClient.invalidateQueries({ queryKey: ['dashboard'] }); void queryClient.invalidateQueries({ queryKey: ['accounts'] }); }, onError: (e) => setError(messageOf(e)) });
@@ -773,7 +771,12 @@ function AccountsPage() {
     <PageHeading title="账号与存储桶" subtitle="连接 R2 账号，统一管理存储桶。" actions={<button className="button primary" onClick={() => { setBucketPickerOnly(false); setProviderBuckets([]); setAttachedAccountId(''); setNewBucketName(''); setBucketCreatedNotice(''); setAttachNotice(''); setShowConnect(true); setError(''); }}><Cloud size={16} />连接 R2 账号</button>} />
     {error && <ErrorBanner message={error} />}
     <div className="section-title-row"><div><h2>已连接账号</h2><p>账号凭据加密保存。</p></div><span className="count-chip">{accounts.data?.length ?? 0} 个账号</span></div>
-    {accounts.isLoading ? <LoadingLine /> : !accounts.data?.length ? <div className="panel"><EmptyState icon={Cloud} title="还没有连接 R2 账号" description="使用具有目标桶读写权限的 R2 API Token 连接账号。Secret Access Key 只在连接时提交一次。" action={<button className="button primary" onClick={() => setShowConnect(true)}>连接第一个账号</button>} /></div> : <div className="account-grid">{accounts.data.map((account) => <div className="account-card" key={account.id}><div className="account-card-top"><div className="account-icon"><Cloud size={21} /></div><Pill tone={account.status === 'healthy' ? 'success' : 'warning'}>{account.status === 'healthy' ? '已连接' : '需检查'}</Pill><button className="icon-button" title="测试连接" onClick={() => testMutation.mutate(account.id)} disabled={testMutation.isPending}><RefreshCw size={15} className={testMutation.isPending ? 'spin' : ''} /></button><button className="icon-button danger-hover" title={account.bucketCount ? '请先解除该账号下所有桶的挂载' : '删除账号'} onClick={() => { if (account.bucketCount > 0) { window.alert('该账号仍挂载了存储桶。请先解除该账号下所有桶的挂载，再删除账号。'); return; } if (window.confirm(`确定删除 R2 账号“${account.name}”？此操作只删除本系统保存的账号配置，不会删除 Cloudflare 账号、API Token 或 R2 桶。`)) deleteAccountMutation.mutate(account.id); }} disabled={deleteAccountMutation.isPending}><Trash2 size={15} /></button></div><h3>{account.name}</h3><div className="account-id"><span>Account ID</span><code>{account.accountId}</code></div>{(() => { const usage = accountUsages.data?.[account.id]; const limitA = usage?.limits.classA ?? 1_000_000; const limitB = usage?.limits.classB ?? 10_000_000; const valueA = usage?.effectiveClassARequests ?? 0; const valueB = usage?.effectiveClassBRequests ?? 0; return <div className="account-usage-meter"><div className="account-usage-head"><strong>月度请求用量</strong><span className={usage?.locked || (usage?.tokenConfigured && Boolean(usage?.error || usage?.snapshot?.lastError)) ? 'usage-state locked' : usage?.tokenConfigured ? 'usage-state enabled' : 'usage-state disabled'}>{usage?.locked ? '已触发保护' : usage?.tokenConfigured && (usage?.error || usage?.snapshot?.lastError) ? '用量未知（已阻止）' : usage?.tokenConfigured ? '自动保护已启用' : '未配置'}</span></div>{usage?.tokenConfigured && usage.snapshot ? <><div className="usage-meter-line"><div><span>A 类请求</span><strong>{countText(valueA)} / {countText(limitA)}</strong></div><div className="usage-meter-track"><span className={requestPercent(valueA, limitA) >= 95 ? 'near-limit' : ''} style={{ width: `${requestPercent(valueA, limitA)}%` }} /></div></div><div className="usage-meter-line"><div><span>B 类请求</span><strong>{countText(valueB)} / {countText(limitB)}</strong></div><div className="usage-meter-track"><span className={requestPercent(valueB, limitB) >= 95 ? 'near-limit' : ''} style={{ width: `${requestPercent(valueB, limitB)}%` }} /></div></div><div className="usage-meter-foot">周期自 {usage.snapshot.periodStart} 起 · 更新于 {usage.snapshot.refreshedAt ? new Date(usage.snapshot.refreshedAt).toLocaleTimeString() : '尚无成功记录'}</div>{(usage.error || usage.snapshot.lastError) && <div className="usage-meter-error">用量刷新失败：{usage.error || usage.snapshot.lastError}</div>}{usage.snapshot.unclassifiedRequests > 0 && <div className="usage-meter-foot">含 {countText(usage.snapshot.unclassifiedRequests)} 次未识别操作，已保守计入 A/B 两类保护值</div>}</> : <div className="usage-meter-foot">{usage?.error ? `读取失败：${usage.error}` : '配置只读 Analytics Token 后显示实际操作统计。'}</div>}<button type="button" className="text-link usage-config-link" onClick={() => { setUsageAccountId(account.id); setUsageCycleDay(String(account.usageCycleDay ?? usage?.cycleDay ?? 1)); setAnalyticsToken(''); }}>{usage?.tokenConfigured ? '用量设置 / 刷新' : '配置用量保护'} <ChevronRight size={14} /></button></div>; })()}<div className="account-card-footer"><span><Database size={14} />{account.bucketCount} 个已挂载桶</span><div className="account-bucket-actions"><button className="text-link" onClick={() => remoteBucketsMutation.mutate(account.id)} disabled={remoteBucketsMutation.isPending}>{remoteBucketsMutation.isPending ? '读取中…' : '挂载桶'} <ChevronRight size={14} /></button></div></div></div>)}</div>}
+    {accounts.isLoading ? <LoadingLine /> : !accounts.data?.length ? <div className="panel"><EmptyState icon={Cloud} title="还没有连接 R2 账号" description="使用具有目标桶读写权限的 R2 API Token 连接账号。Secret Access Key 只在连接时提交一次。" action={<button className="button primary" onClick={() => setShowConnect(true)}>连接第一个账号</button>} /></div> : <div className="account-grid">{accounts.data.map((account) => <div className="account-card" key={account.id}>
+      <div className="account-card-top"><div className="account-icon"><Cloud size={21} /></div><Pill tone={account.status === 'healthy' ? 'success' : 'warning'}>{account.status === 'healthy' ? '已连接' : '需检查'}</Pill><button className="icon-button" title="测试连接" onClick={() => testMutation.mutate(account.id)} disabled={testMutation.isPending}><RefreshCw size={15} className={testMutation.isPending ? 'spin' : ''} /></button><button className="icon-button danger-hover" title={account.bucketCount ? '请先解除该账号下所有桶的挂载' : '删除账号'} onClick={() => { if (account.bucketCount > 0) { window.alert('该账号仍挂载了存储桶。请先解除该账号下所有桶的挂载，再删除账号。'); return; } if (window.confirm(`确定删除 R2 账号“${account.name}”？此操作只删除本系统保存的账号配置，不会删除 Cloudflare 账号、API Token 或 R2 桶。`)) deleteAccountMutation.mutate(account.id); }} disabled={deleteAccountMutation.isPending}><Trash2 size={15} /></button></div>
+      <h3>{account.name}</h3><div className="account-id"><span>Account ID</span><code>{account.accountId}</code></div>
+      <div className="account-usage-links"><Link className="text-link" to="/">总览查看用量<ChevronRight size={14} /></Link><button type="button" className="text-link" onClick={() => { setUsageAccountId(account.id); setUsageCycleDay(String(account.usageCycleDay ?? 1)); setAnalyticsToken(''); }}><ShieldCheck size={14} />用量保护设置</button></div>
+      <div className="account-card-footer"><span><Database size={14} />{account.bucketCount} 个已挂载桶</span><div className="account-bucket-actions"><button className="text-link" onClick={() => remoteBucketsMutation.mutate(account.id)} disabled={remoteBucketsMutation.isPending}>{remoteBucketsMutation.isPending ? '读取中…' : '挂载桶'} <ChevronRight size={14} /></button></div></div>
+    </div>)}</div>}
 
     <div className="section-title-row buckets-title"><div><h2>已挂载存储桶</h2><p>管理配额不等于 Cloudflare 账单用量。</p></div><span className="count-chip">{buckets.data?.length ?? 0} 个桶</span></div>
     <section className="panel bucket-table-panel">{buckets.isLoading ? <LoadingLine /> : !buckets.data?.length ? <EmptyState icon={Database} title="没有挂载存储桶" description="连接账号后，从该账号可访问的存储桶中选择需要纳入统一管理的桶。" /> : <div className="table-scroll"><table className="data-table"><thead><tr><th>存储桶</th><th>账号</th><th>容量使用</th><th>预占</th><th>状态</th><th className="actions-col">操作</th></tr></thead><tbody>{buckets.data.map((bucket) => <tr key={bucket.id}><td><div className="bucket-table-name"><div className="bucket-small-icon"><Database size={16} /></div><div><strong>{bucket.name}</strong><span>创建于 {new Date(bucket.createdAt).toLocaleDateString()}</span></div></div></td><td>{bucket.accountName}</td><td><div className="table-capacity"><div className="capacity-numbers"><strong>{formatBytes(bucket.usedBytes)}</strong><span>{formatBytes(bucket.quotaBytes)}</span></div><div className="capacity-bar"><span style={{ width: `${percent(bucket.usedBytes, bucket.quotaBytes)}%` }} /></div><small>{percent(bucket.usedBytes, bucket.quotaBytes).toFixed(1)}% 已用 · {formatBytes(bucket.availableBytes)} 可用</small></div></td><td className="tabular">{formatBytes(bucket.reservedBytes)}</td><td>{!bucket.enabled ? <Pill tone="neutral">已停用</Pill> : bucket.scanStatus === 'ready' ? <Pill tone="success">可用</Pill> : bucket.scanStatus === 'error' ? <Pill tone="danger">扫描失败</Pill> : <Pill tone="warning">{bucket.scanStatus === 'pending' ? '等待扫描' : '正在扫描'}</Pill>}{bucket.lastScannedAt ? <small className="muted">{new Date(bucket.lastScannedAt).toLocaleString()}</small> : null}</td><td><div className="row-actions">{bucket.scanStatus === 'error' && <button className="icon-button" title="重试初始清单扫描" onClick={() => scanRetryMutation.mutate(bucket.id)} disabled={scanRetryMutation.isPending}><RefreshCw size={15} /></button>}<button className="icon-button" title="自动配置 / 修复 CORS" onClick={() => corsMutation.mutate(bucket)} disabled={corsMutation.isPending}><ShieldCheck size={16} /></button><button className="icon-button" title="修改配额" onClick={() => { const gb = window.prompt('设置配额（GiB）', String((bucket.quotaBytes / 1024 ** 3).toFixed(2))); if (gb !== null && Number(gb) > 0) quotaMutation.mutate({ id: bucket.id, quotaBytes: Math.round(Number(gb) * 1024 ** 3) }); }}><Settings2 size={16} /></button><button className="icon-button" title={bucket.enabled ? '停用桶' : '启用桶'} onClick={() => enableMutation.mutate({ id: bucket.id, enabled: !bucket.enabled })}>{bucket.enabled ? <LockKeyhole size={16} /> : <Zap size={16} />}</button><button className="icon-button danger-hover" title="解除挂载" onClick={() => { if (window.confirm(`解除挂载 ${bucket.name}？只能解除没有受管理文件或活动上传的桶。不会删除 R2 桶本身。`)) detachMutation.mutate(bucket.id); }}><X size={16} /></button></div></td></tr>)}</tbody></table></div>}</section>
@@ -803,13 +806,15 @@ function AccountsPage() {
       </div>}
       {error && <ErrorBanner message={error} />}
     </Modal>}
-    {usageAccount && <Modal title={`R2 月度请求用量 · ${usageAccount.name}`} onClose={() => { setUsageAccountId(''); setAnalyticsToken(''); }} wide>
+    {usageAccount && <Modal title={`R2 用量保护设置 · ${usageAccount.name}`} onClose={() => { setUsageAccountId(''); setAnalyticsToken(''); }} wide>
       <div className="notice info-notice"><ShieldCheck size={17} /><span>使用当前账号的只读 Token，权限为 <strong>Account → Account Analytics → Read</strong>。默认在 95% 处拦截，仅限本应用。</span></div>
       <form className="stack-form" onSubmit={(e) => { e.preventDefault(); usageProtectionMutation.mutate(); }}>
         <label>Cloudflare Analytics API Token<input type="password" value={analyticsToken} onChange={(e) => setAnalyticsToken(e.target.value)} placeholder={selectedUsage?.tokenConfigured ? '已保存令牌；留空则继续使用当前令牌' : '粘贴只读 Analytics API Token'} autoComplete="new-password" required={!selectedUsage?.tokenConfigured} /></label>
         <small><a href="https://dash.cloudflare.com/profile/api-tokens" target="_blank" rel="noreferrer">创建只读 Token</a>，不能用 R2 密钥代替。</small>
         <label>每月周期起始日（UTC）<input type="number" value={usageCycleDay} onChange={(e) => setUsageCycleDay(e.target.value)} min={1} max={31} step={1} required /><small>填写账单周期起始日，例如每月 8 日开始就填 8。</small></label>
-        {selectedUsage?.snapshot && <div className="usage-detail-summary"><div><span>A 类（保护计数）</span><strong>{countText(selectedUsage.effectiveClassARequests)} / 1,000,000</strong></div><div><span>B 类（保护计数）</span><strong>{countText(selectedUsage.effectiveClassBRequests)} / 10,000,000</strong></div><div><span>统计周期</span><strong>{selectedUsage.snapshot.periodStart} 起</strong></div><div><span>最后刷新</span><strong>{selectedUsage.snapshot.refreshedAt ? new Date(selectedUsage.snapshot.refreshedAt).toLocaleString() : '无成功记录'}</strong></div></div>}
+        <Link className="text-link" to="/">前往总览查看该账号全部用量<ChevronRight size={14} /></Link>
+        {selectedUsage?.snapshot && <div className="usage-detail-summary"><div><span>统计周期</span><strong>{selectedUsage.snapshot.periodStart} 起</strong></div><div><span>最后刷新</span><strong>{selectedUsage.snapshot.refreshedAt ? new Date(selectedUsage.snapshot.refreshedAt).toLocaleString() : '无成功记录'}</strong></div></div>}
+        {usageQuery.isError && <ErrorBanner message={`读取用量保护设置失败：${messageOf(usageQuery.error)}`} />}
         {(selectedUsage?.error || selectedUsage?.snapshot?.lastError) && <ErrorBanner message={`无法刷新当前用量：${selectedUsage.error || selectedUsage.snapshot?.lastError}`} />}
         <div className="modal-actions usage-modal-actions"><button type="button" className="button secondary" onClick={() => usageRefreshMutation.mutate(usageAccount.id)} disabled={!selectedUsage?.tokenConfigured || usageRefreshMutation.isPending}>{usageRefreshMutation.isPending ? <LoaderCircle className="spin" size={15} /> : <RefreshCw size={15} />}立即刷新</button>{selectedUsage?.tokenConfigured && <button type="button" className="button danger" onClick={() => { if (window.confirm('关闭该账号的自动用量保护？关闭后应用将不再按月度请求量阻止 R2 操作。')) disableUsageProtectionMutation.mutate(); }} disabled={disableUsageProtectionMutation.isPending}>关闭保护</button>}<button type="button" className="button secondary" onClick={() => { setUsageAccountId(''); setAnalyticsToken(''); }}>取消</button><button className="button primary" disabled={usageProtectionMutation.isPending}>{usageProtectionMutation.isPending ? <LoaderCircle className="spin" size={15} /> : <ShieldCheck size={15} />}{usageProtectionMutation.isPending ? '验证并保存…' : '验证并启用保护'}</button></div>
       </form>
@@ -940,73 +945,6 @@ function SharesPage() {
   </>;
 }
 
-function PlatformUsageMetricCard({ label, note, metric, limit, unit }: { label: string; note: string; metric: PlatformUsageMetricView; limit: number; unit: string }) {
-  const value = metric.value;
-  const ratio = value === null || limit <= 0 ? 0 : Math.min(100, value / limit * 100);
-  const limitText = unit === '分钟' ? limit.toLocaleString() : countText(limit);
-  const display = value === null ? '' : unit === '分钟' ? value.toFixed(1) : countText(value);
-  return <div className="platform-metric">
-    <div className="platform-metric-head"><span>{label}</span>{value === null ? <Pill tone="warning">无数据</Pill> : <strong>{display}<small> {unit}</small><em> / {limitText}</em></strong>}</div>
-    <div className="platform-metric-track"><span className={ratio >= 80 ? 'near-limit' : ''} style={{ width: `${ratio}%` }} /></div>
-    <small className={metric.error ? 'platform-metric-error' : ''}>{metric.error ?? `${note} · 免费额度 ${limitText} ${unit}`}</small>
-  </div>;
-}
-
-function PlatformUsagePanel() {
-  const queryClient = useQueryClient();
-  const accounts = useQuery({ queryKey: ['accounts'], queryFn: () => api<AccountSummary[]>('/accounts') });
-  const idsKey = (accounts.data ?? []).map((account) => account.id).join(',');
-  const usages = useQuery({
-    queryKey: ['platform-usage', idsKey],
-    queryFn: async () => Object.fromEntries(await Promise.all((accounts.data ?? []).map(async (account) => [account.id, await api<PlatformUsageView>(`/accounts/${account.id}/platform-usage`)] as const))),
-    enabled: accounts.data !== undefined && (accounts.data?.length ?? 0) > 0,
-    staleTime: 2 * 60_000,
-    refetchInterval: 10 * 60_000,
-  });
-  const refresh = useMutation({
-    mutationFn: async () => {
-      const values = await Promise.all((accounts.data ?? []).map(async (account) => [account.id, await api<PlatformUsageView>(`/accounts/${account.id}/platform-usage`)] as const));
-      queryClient.setQueryData(['platform-usage', idsKey], Object.fromEntries(values));
-    },
-    onError: (cause) => window.alert(`刷新 Workers & Pages 用量失败：${messageOf(cause)}`),
-  });
-  return <section className="panel platform-usage-panel">
-    <div className="panel-heading">
-      <div><div className="panel-title">Workers &amp; Pages 用量</div><div className="panel-subtitle">只读参考，不影响 R2 用量保护；复用各账号已保存的 Analytics Token。</div></div>
-      <button className="button secondary small" type="button" onClick={() => refresh.mutate()} disabled={refresh.isPending || accounts.isLoading || !accounts.data?.length}>
-        {refresh.isPending ? <LoaderCircle className="spin" size={15} /> : <RefreshCw size={15} />}{refresh.isPending ? '正在刷新…' : '刷新用量'}
-      </button>
-    </div>
-    <div className="platform-usage-body">
-      {usages.isError && <ErrorBanner message={`读取 Workers & Pages 用量失败：${messageOf(usages.error)}`} />}
-      {accounts.isLoading || (Boolean(accounts.data?.length) && usages.isLoading) ? <LoadingLine /> : !accounts.data?.length ? <EmptyState icon={Cloud} title="还没有连接 R2 账号" description="连接账号并保存 Analytics Token 后，即可查看 Workers & Pages 的请求、日志事件和构建分钟用量。" action={<Link to="/accounts" className="button primary">前往账号与存储桶</Link>} /> : accounts.data.map((account) => {
-        const usage = usages.data?.[account.id];
-        if (!usage) return <article className="platform-account" key={account.id}><div className="platform-account-head"><div><strong>{account.name}</strong><span>{account.accountId}</span></div><Pill tone="warning">{usages.isError ? '读取失败' : '读取中'}</Pill></div></article>;
-        return <article className="platform-account" key={account.id}>
-          <div className="platform-account-head">
-            <div><strong>{account.name}</strong><span>{account.accountId}</span></div>
-            {usage.tokenConfigured ? <span className="platform-account-meta">{usage.refreshedAt ? `更新于 ${new Date(usage.refreshedAt).toLocaleString()}` : '尚未刷新'}<br />UTC 日 {usage.dayKey} · 月 {usage.monthKey}</span> : <Pill tone="warning">未配置 Token</Pill>}
-          </div>
-          {!usage.tokenConfigured ? <div className="platform-token-missing"><KeyRound size={15} /><span>该账号未配置 Analytics Token，无法读取 Workers &amp; Pages 用量。</span><Link to="/accounts">前往配置</Link></div> : <div className="platform-metric-grid">
-            <PlatformUsageMetricCard label="今日请求数" note="Workers + Pages Functions" metric={usage.requests} limit={usage.limits.dailyRequests} unit="次" />
-            <PlatformUsageMetricCard label="今日日志事件" note="Workers Logs 观测事件" metric={usage.observabilityEvents} limit={usage.limits.dailyObservabilityEvents} unit="条" />
-            <PlatformUsageMetricCard label="本月构建分钟" note="Workers Builds" metric={usage.buildMinutes} limit={usage.limits.monthlyBuildMinutes} unit="分钟" />
-          </div>}
-        </article>;
-      })}
-    </div>
-    <div className="platform-usage-notes"><HelpDetails title="数据来源与权限">
-      <p>面板复用各账号“用量保护”中保存的 Analytics Token，不会额外保存新令牌，也不会拦截任何 R2 操作。每个指标独立查询，部分权限缺失时其余指标仍可显示。</p>
-      <ul>
-        <li>请求数：Account Analytics → Read，统计 Workers 与 Pages Functions 的当日调用。</li>
-        <li>日志事件：需要 Workers Observability → Write；统计 Workers Logs 当日事件，与请求数不是同一指标。</li>
-        <li>构建分钟：来自 Workers Builds 分析数据集，按 UTC 自然月统计；该数据集可能暂未对该账号开放。</li>
-        <li>免费额度仅作参考：请求 100,000 次/日、日志事件 200,000 条/日、构建 3,000 分钟/月，请以 Cloudflare 账单为准。</li>
-      </ul>
-    </HelpDetails></div>
-  </section>;
-}
-
 function AccountSettingsPage({ user, onUserChange }: { user: User; onUserChange: (user: User) => void }) {
   const queryClient = useQueryClient();
   const [username, setUsername] = useState(user.username);
@@ -1051,7 +989,6 @@ function AccountSettingsPage({ user, onUserChange }: { user: User; onUserChange:
         </form>
       </div>
     </section>
-    <PlatformUsagePanel />
   </>;
 }
 
