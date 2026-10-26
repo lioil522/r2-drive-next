@@ -1,13 +1,13 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { Link } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { AlertCircle, ChevronRight, Cloud, KeyRound, LoaderCircle, RefreshCw, ShieldCheck } from 'lucide-react';
+import { AlertCircle, ChevronRight, Cloud, HelpCircle, KeyRound, LoaderCircle, RefreshCw, ShieldCheck, X } from 'lucide-react';
 import type { AccountSummary } from '../../packages/contracts/api';
 import { api } from './api';
-import HelpDetails from './HelpDetails';
+import AccountBucketRows from './AccountBucketRows';
 import { r2GuardStatus, r2UsageMetrics, type PlatformUsageView, type R2UsageView, type UsageMetricView } from './account-usage';
 
-export type UsageView = 'icon' | 'account';
+
 
 function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : '读取失败，请稍后重试。';
@@ -23,16 +23,7 @@ function usageRatio(metric: UsageMetricView, limit: number) {
   return value === null || limit <= 0 ? 0 : Math.min(100, Math.max(0, value / limit * 100));
 }
 
-function MetricTile({ label, note, metric, limit, unit = '次', loading = false }: {
-  label: string; note: string; metric: UsageMetricView; limit: number; unit?: string; loading?: boolean;
-}) {
-  const ratio = usageRatio(metric, limit);
-  return <div className="platform-metric">
-    <div className="platform-metric-head"><span>{label}</span><strong>{usageValue(metric, unit)}<small> {unit}</small><em> / {limit.toLocaleString()}</em></strong></div>
-    <div className="platform-metric-track"><span className={ratio >= 80 ? 'near-limit' : ''} style={{ width: `${ratio}%` }} /></div>
-    <small className={metric.error ? 'platform-metric-error' : ''}>{metric.error ?? (loading ? '正在读取…' : metric.value === null ? '暂无用量数据' : note)}</small>
-  </div>;
-}
+
 
 function UsageRow({ label, note, metric, limit, unit = '次', loading = false }: {
   label: string; note: string; metric: UsageMetricView; limit: number; unit?: string; loading?: boolean;
@@ -56,8 +47,12 @@ function UsageGroup({ title, meta, status }: { title: string; meta: string; stat
   </div>;
 }
 
-export function AccountUsageCard({ account, r2, platform, view = 'account', r2Error, platformError, r2Loading, platformLoading, refreshing, refreshError, onRefresh }: {
-  account: AccountSummary; r2?: R2UsageView; platform?: PlatformUsageView; view?: UsageView;
+
+
+export function AccountUsageCard({ account, r2, platform, bucketSection, r2Error, platformError, r2Loading, platformLoading, refreshing, refreshError, onRefresh }: {
+  account: AccountSummary; r2?: R2UsageView; platform?: PlatformUsageView;
+  /** 已挂载存储桶区域，与用量行共用同一表格网格 */
+  bucketSection?: ReactNode;
   r2Error?: string; platformError?: string; r2Loading?: boolean; platformLoading?: boolean;
   refreshing?: boolean; refreshError?: string; onRefresh: () => void;
 }) {
@@ -90,8 +85,8 @@ export function AccountUsageCard({ account, r2, platform, view = 'account', r2Er
     <div className="overview-account-usage-body">
       {refreshError && <div className="error-banner" role="alert"><AlertCircle size={16} /><span>{refreshError}</span></div>}
       {missingToken && <div className="platform-token-missing"><KeyRound size={15} /><span>尚未配置 Analytics Token，用量暂不可用。配置入口沿用账号的 R2 用量保护设置。</span></div>}
-      {view === 'account' ? <div className="usage-table">
-        <div className="usage-table-head"><span>指标</span><span>用量进度</span><span>已用 / 免费额度</span></div>
+      <div className="usage-table">
+        {bucketSection}
         <UsageGroup title="R2 月度请求" meta={r2Meta} status={r2Status} />
         <UsageRow label="A 类请求" note="月度保护计数" metric={metrics.classA} limit={r2?.limits.classA ?? 1_000_000} loading={r2Loading} />
         <UsageRow label="B 类请求" note="月度保护计数" metric={metrics.classB} limit={r2?.limits.classB ?? 10_000_000} loading={r2Loading} />
@@ -100,31 +95,12 @@ export function AccountUsageCard({ account, r2, platform, view = 'account', r2Er
         <UsageRow label="今日请求数" note="Workers + Pages Functions" metric={requests} limit={platform?.limits.dailyRequests ?? 100_000} loading={platformLoading} />
         <UsageRow label="今日日志事件" note="Workers Logs 观测事件" metric={observability} limit={platform?.limits.dailyObservabilityEvents ?? 200_000} unit="条" loading={platformLoading} />
         <UsageRow label="本月构建分钟" note="Workers Builds" metric={buildMinutes} limit={platform?.limits.monthlyBuildMinutes ?? 3_000} unit="分钟" loading={platformLoading} />
-      </div> : <>
-        <div className="overview-usage-group-heading">
-          <div><h4>R2 月度请求</h4><p>{r2Meta}</p></div>
-          <span className={`pill ${r2Status.tone}`}><span className="pill-dot" />{r2Status.label}</span>
-        </div>
-        <div className="platform-metric-grid r2-metric-grid">
-          <MetricTile label="A 类请求" note="月度保护计数 · 免费额度参考" metric={metrics.classA} limit={r2?.limits.classA ?? 1_000_000} loading={r2Loading} />
-          <MetricTile label="B 类请求" note="月度保护计数 · 免费额度参考" metric={metrics.classB} limit={r2?.limits.classB ?? 10_000_000} loading={r2Loading} />
-        </div>
-        {notes}
-        <div className="overview-usage-group-heading">
-          <div><h4>Workers &amp; Pages 用量</h4><p>{platformMeta}</p></div>
-          <span className="pill neutral"><span className="pill-dot" />只读参考</span>
-        </div>
-        <div className="platform-metric-grid">
-          <MetricTile label="今日请求数" note="Workers + Pages Functions · 免费额度参考" metric={requests} limit={platform?.limits.dailyRequests ?? 100_000} loading={platformLoading} />
-          <MetricTile label="今日日志事件" note="Workers Logs 观测事件 · 免费额度参考" metric={observability} limit={platform?.limits.dailyObservabilityEvents ?? 200_000} unit="条" loading={platformLoading} />
-          <MetricTile label="本月构建分钟" note="Workers Builds · 免费额度参考" metric={buildMinutes} limit={platform?.limits.monthlyBuildMinutes ?? 3_000} unit="分钟" loading={platformLoading} />
-        </div>
-      </>}
+      </div>
     </div>
   </article>;
 }
 
-function ConnectedAccountUsage({ account, view }: { account: AccountSummary; view: UsageView }) {
+function ConnectedAccountUsage({ account }: { account: AccountSummary }) {
   const queryClient = useQueryClient();
   const [refreshError, setRefreshError] = useState('');
   const r2 = useQuery({
@@ -151,19 +127,30 @@ function ConnectedAccountUsage({ account, view }: { account: AccountSummary; vie
     },
     onError: (error) => setRefreshError(`刷新用量失败：${messageOf(error)}`),
   });
-  return <AccountUsageCard account={account} r2={r2.data} platform={platform.data} view={view}
+  return <AccountUsageCard account={account} r2={r2.data} platform={platform.data}
+    bucketSection={<AccountBucketRows accountId={account.id} />}
     r2Error={r2.isError ? messageOf(r2.error) : undefined} platformError={platform.isError ? messageOf(platform.error) : undefined}
     r2Loading={r2.isPending} platformLoading={platform.isPending} refreshing={refresh.isPending || r2.isFetching || platform.isFetching}
     refreshError={refreshError} onRefresh={() => refresh.mutate()} />;
 }
 
-export default function OverviewAccountUsage() {
-  const [view, setView] = useState<UsageView>('account');
-  const accounts = useQuery({ queryKey: ['accounts'], queryFn: () => api<AccountSummary[]>('/accounts') });
-  return <>
-    <div className="section-title-row overview-usage-title">
-      <h2>账号用量</h2>
-      <div className="overview-usage-help"><HelpDetails title="用量统计、权限与保护范围">
+/**
+ * 轻量弹窗：复用全局 modal-backdrop / modal-card CSS，无需从 App.tsx 导出 Modal
+ */
+function UsageHelpModal({ onClose }: { onClose: () => void }) {
+  const dialogRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const previousOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    dialogRef.current?.focus();
+    const onKey = (event: KeyboardEvent) => { if (event.key === 'Escape') { event.preventDefault(); onClose(); } };
+    window.addEventListener('keydown', onKey);
+    return () => { window.removeEventListener('keydown', onKey); document.body.style.overflow = previousOverflow; };
+  }, [onClose]);
+  return <div className="modal-backdrop" role="presentation" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
+    <div ref={dialogRef} tabIndex={-1} className="modal-card" role="dialog" aria-modal="true" aria-label="用量统计、权限与保护范围">
+      <div className="modal-header"><h2>用量统计、权限与保护范围</h2><button className="icon-button" onClick={onClose} aria-label="关闭弹窗"><X size={18} /></button></div>
+      <div className="modal-body">
         <p>复用各账号已保存的 Analytics Token。R2 用量保护保持原有行为，Workers &amp; Pages 指标仅供查看，不参与拦截。账号和指标分别读取，部分失败不会隐藏其余用量。</p>
         <ul>
           <li>R2 A/B 类与 Workers / Pages Functions 请求：Account Analytics → Read。R2 按配置的月度周期统计，Workers 请求按 UTC 日统计。</li>
@@ -171,14 +158,20 @@ export default function OverviewAccountUsage() {
           <li>构建分钟：Workers Builds 分析数据集，按 UTC 自然月统计；数据集可能暂未对该账号开放。</li>
           <li>免费额度仅作参考，统计存在延迟，请以 Cloudflare 控制台和账单为准；R2 保护不覆盖其他客户端、控制台操作或已签发的短期下载链接。</li>
         </ul>
-      </HelpDetails></div>
-    </div>
-    {Boolean(accounts.data?.length) && <div className="overview-usage-toolbar">
-      <div className="view-switch usage-view-switch" role="group" aria-label="账号用量视图">
-        <button type="button" className={view === 'icon' ? 'active' : ''} aria-pressed={view === 'icon'} onClick={() => setView('icon')}>图标</button>
-        <button type="button" className={view === 'account' ? 'active' : ''} aria-pressed={view === 'account'} onClick={() => setView('account')}>账号</button>
       </div>
-    </div>}
-    {accounts.isPending ? <div className="loading-line"><LoaderCircle className="spin" size={17} />正在加载账号…</div> : accounts.isError ? <div className="error-banner" role="alert"><AlertCircle size={16} /><span>{messageOf(accounts.error)}</span></div> : !accounts.data.length ? <div className="panel"><div className="empty-state"><div className="empty-icon"><Cloud size={26} /></div><strong>还没有连接 R2 账号</strong><p>连接账号并配置 Analytics Token 后即可查看用量。</p><Link to="/accounts" className="button primary">连接账号</Link></div></div> : <div className="overview-account-usage-grid">{accounts.data.map((account) => <ConnectedAccountUsage key={account.id} account={account} view={view} />)}</div>}
+    </div>
+  </div>;
+}
+
+export default function OverviewAccountUsage() {
+  const [showHelp, setShowHelp] = useState(false);
+  const accounts = useQuery({ queryKey: ['accounts'], queryFn: () => api<AccountSummary[]>('/accounts') });
+  return <>
+    <div className="section-title-row overview-usage-title">
+      <h2>账号用量</h2>
+      <button type="button" className="button secondary small" onClick={() => setShowHelp(true)}><HelpCircle size={14} />用量统计、权限与保护范围</button>
+    </div>
+    {showHelp && <UsageHelpModal onClose={() => setShowHelp(false)} />}
+    {accounts.isPending ? <div className="loading-line"><LoaderCircle className="spin" size={17} />正在加载账号…</div> : accounts.isError ? <div className="error-banner" role="alert"><AlertCircle size={16} /><span>{messageOf(accounts.error)}</span></div> : !accounts.data.length ? <div className="panel"><div className="empty-state"><div className="empty-icon"><Cloud size={26} /></div><strong>还没有连接 R2 账号</strong><p>连接账号并配置 Analytics Token 后即可查看用量。</p><Link to="/accounts" className="button primary">连接账号</Link></div></div> : <div className="overview-account-usage-grid">{accounts.data.map((account) => <ConnectedAccountUsage key={account.id} account={account} />)}</div>}
   </>;
 }

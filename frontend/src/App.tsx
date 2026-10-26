@@ -233,7 +233,6 @@ function Pill({ tone = 'neutral', children }: { tone?: 'success' | 'warning' | '
 
 function OverviewPage() {
   const dashboard = useQuery({ queryKey: ['dashboard'], queryFn: () => api<Dashboard>('/dashboard') });
-  const buckets = useQuery({ queryKey: ['buckets'], queryFn: () => api<BucketSummary[]>('/buckets') });
   const data = dashboard.data;
   return <>
     {dashboard.isError && <ErrorBanner message={messageOf(dashboard.error)} />}
@@ -244,19 +243,10 @@ function OverviewPage() {
       <MetricCard icon={Activity} label="运行中任务" value={data?.activeJobs ?? '—'} note={data ? `当前预占 ${formatBytes(data.reservedBytes)}` : '等待任务数据'} accent="amber" />
     </div>
     <OverviewAccountUsage />
-    <div className="section-title-row overview-section-title"><h2>空间动态</h2></div>
-    <section className="panel capacity-panel"><div className="panel-heading"><div><div className="panel-title">存储池容量</div><div className="panel-subtitle">按挂载的 R2 桶汇总</div></div><Link to="/accounts" className="text-link">管理存储桶 <ChevronRight size={15} /></Link></div>
-      {buckets.isLoading ? <LoadingLine /> : buckets.isError ? <ErrorBanner message={messageOf(buckets.error)} /> : !buckets.data?.length ? <EmptyState icon={Database} title="还没有存储桶" description="连接 R2 账号并挂载存储桶即可使用。" action={<Link className="button primary small" to="/accounts">连接账号<ArrowRight size={14} /></Link>} /> : <div className="capacity-list">{buckets.data.slice(0, 4).map((bucket) => <BucketCapacity key={bucket.id} bucket={bucket} />)}</div>}
-    </section>
   </>;
 }
 function MetricCard({ icon: Icon, label, value, note, accent }: { icon: typeof Database; label: string; value: string | number; note: string; accent: string }) {
   return <div className="metric-card"><div className={`metric-icon ${accent}`}><Icon size={19} /></div><div className="metric-label">{label}</div><div className="metric-value">{value}</div><div className="metric-note">{note}</div></div>;
-}
-function BucketCapacity({ bucket }: { bucket: BucketSummary }) {
-  const usedPercent = percent(bucket.usedBytes, bucket.quotaBytes);
-  const reservedPercent = percent(bucket.reservedBytes, bucket.quotaBytes);
-  return <div className="bucket-capacity"><div className="bucket-capacity-top"><div className="bucket-small-icon"><Database size={16} /></div><div className="bucket-title"><strong>{bucket.name}</strong><span>{bucket.accountName}</span></div><div className="bucket-size"><strong>{formatBytes(bucket.usedBytes)}</strong><span>of {formatBytes(bucket.quotaBytes)}</span></div></div><div className="capacity-bar"><span style={{ width: `${usedPercent}%` }} /><i style={{ left: `${Math.min(100, usedPercent + reservedPercent)}%` }} /></div><div className="capacity-meta"><span>{usedPercent.toFixed(1)}% 已用</span><span>{formatBytes(bucket.availableBytes)} 可用</span></div></div>;
 }
 function JobRow({ job, compact = false }: { job: JobSummary; compact?: boolean }) {
   const statusMap: Record<string, { label: string; tone: 'success' | 'warning' | 'danger' | 'neutral' | 'info' }> = {

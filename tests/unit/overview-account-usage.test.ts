@@ -1,11 +1,11 @@
-﻿import { createElement } from 'react';
+import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { MemoryRouter } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { describe, expect, it } from 'vitest';
 import OverviewAccountUsage, { AccountUsageCard } from '../../frontend/src/OverviewAccountUsage';
 import { r2GuardStatus, r2UsageMetrics, type PlatformUsageView, type R2UsageView } from '../../frontend/src/account-usage';
-import type { AccountSummary } from '../../packages/contracts/api';
+import type { AccountSummary, BucketSummary } from '../../packages/contracts/api';
 
 const account: AccountSummary = {
   id: 'account-1', name: '主账号', accountId: '0123456789abcdef0123456789abcdef',
@@ -33,8 +33,7 @@ describe('overview account usage card', () => {
     const markup = renderCard();
     expect(markup.match(/<article /g)).toHaveLength(1);
     expect(markup.match(/class="usage-row"/g)).toHaveLength(5);
-    expect(markup).toContain('class="usage-table-head"');
-    expect(markup).toContain('已用 / 免费额度');
+    expect(markup).not.toContain('class="bucket-block"');
     for (const label of ['A 类请求', 'B 类请求', '今日请求数', '今日日志事件', '本月构建分钟']) expect(markup).toContain(label);
     expect(markup).toContain('1,234');
     expect(markup).toContain('5,678');
@@ -52,12 +51,7 @@ describe('overview account usage card', () => {
     expect(markup).not.toContain(account.accountId);
   });
 
-  it('keeps the compact icon tiles when the icon view is selected', () => {
-    const markup = renderCard({ view: 'icon' });
-    expect(markup.match(/class="platform-metric"/g)).toHaveLength(5);
-    expect(markup.match(/class="usage-row"/g)).toBeNull();
-    expect(markup).toContain('R2 月度请求');
-  });
+
 
   it('keeps the other metrics visible when observability lacks permission', () => {
     const markup = renderCard({ platform: { ...platform, observabilityEvents: { value: null, error: '需要 Workers Observability → Write 权限' } } });
@@ -113,6 +107,11 @@ describe('overview account usage list', () => {
     client.setQueryData(['platform-usage', account.id], platform);
     client.setQueryData(['account-usage', second.id], { ...r2, accountName: second.name, error: '备份账号权限不足' });
     client.setQueryData(['platform-usage', second.id], { ...platform, requests: { value: null, error: '请求权限不足' } });
+    const bucket: BucketSummary = {
+      id: 'bucket-1', accountId: account.id, accountName: account.name, name: 'photos-bucket', quotaBytes: 10 * 1024 ** 3,
+      usedBytes: 1024 ** 3, reservedBytes: 0, enabled: true, availableBytes: 9 * 1024 ** 3, scanStatus: 'ready', lastScannedAt: null, createdAt: 1,
+    };
+    client.setQueryData(['buckets'], [bucket]);
     const markup = renderToStaticMarkup(createElement(QueryClientProvider, { client },
       createElement(MemoryRouter, null, createElement(OverviewAccountUsage))));
     expect(markup.match(/<article /g)).toHaveLength(2);
@@ -123,10 +122,13 @@ describe('overview account usage list', () => {
     expect(markup).toContain('9,876');
     expect(markup).toContain('R2 保护已启用');
     expect(markup).toContain('<h2>账号用量</h2>');
-    expect(markup).toContain('aria-label="账号用量视图"');
-    expect(markup).toContain('>图标</button>');
-    expect(markup).toContain('aria-pressed="true">账号</button>');
     expect(markup).toContain('用量统计、权限与保护范围');
+    expect(markup.match(/class="bucket-block"/g)).toHaveLength(2);
+    expect(markup.match(/class="bucket-row"/g)).toHaveLength(1);
+    expect(markup).toContain('photos-bucket');
+    expect(markup).toContain('该账号还没有挂载存储桶');
+    for (const label of ['存储桶', '容量使用', '状态', '操作']) expect(markup).toContain(`<span>${label}</span>`);
+    for (const title of ['自动配置 / 修复 CORS', '修改配额', '停用桶', '解除挂载']) expect(markup).toContain(`title="${title}"`);
     expect(markup).not.toContain('每个账号一张卡片');
     expect(markup).not.toContain('count-chip');
     expect(markup).not.toContain(account.accountId);

@@ -471,8 +471,9 @@ code { color: var(--accent); font: 13px 'SFMono-Regular', Consolas, monospace; }
 .usage-view-switch button { width: auto; min-width: 48px; padding: 0 12px; font-size: 11px; }
 .overview-account-usage-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 640px), 1fr)); gap: 18px; }
 .overview-account-usage-card { min-width: 0; }
-.overview-account-usage-heading { align-items: flex-start; flex-wrap: wrap; padding: 14px 20px; }
-.overview-account-identity { display: flex; align-items: center; gap: 12px; min-width: 0; flex: 1 1 230px; }
+.overview-account-usage-heading { align-items: center; flex-wrap: wrap; padding: 14px 20px; }
+.overview-account-lead { display: flex; flex-wrap: wrap; align-items: center; gap: 14px; min-width: 0; flex: 1 1 260px; }
+.overview-account-identity { display: flex; align-items: center; gap: 12px; min-width: 0; flex: 0 1 auto; }
 .overview-account-identity > svg { color: var(--accent); }
 .overview-account-identity > div { min-width: 0; }
 .overview-account-identity h3 { margin: 0; font-size: 16px; font-weight: 600; overflow-wrap: anywhere; }
@@ -480,9 +481,23 @@ code { color: var(--accent); font: 13px 'SFMono-Regular', Consolas, monospace; }
 .overview-account-usage-body { padding: 16px 20px 18px; }
 .overview-account-usage-body > .error-banner { margin-bottom: 14px; }
 .usage-table { min-width: 0; }
-.usage-table-head, .usage-row { display: grid; grid-template-columns: minmax(96px, .8fr) minmax(110px, 2fr) minmax(132px, auto); align-items: center; gap: 16px; }
+/* NOTE: 存储桶行与用量行各自是独立网格，只用 fr / 固定宽度列才能保证跨行对齐 */
+.usage-table-head, .usage-row, .bucket-row { display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(0, 2fr) minmax(0, 1.2fr) 148px; align-items: center; gap: 16px; }
 .usage-table-head { padding: 0 0 8px; color: var(--muted); font-size: 10px; letter-spacing: .02em; border-bottom: 1px solid var(--border); }
 .usage-table-head > :last-child { text-align: right; }
+.bucket-block { padding-bottom: 8px; margin-bottom: 4px; border-bottom: 1px solid var(--border); }
+.bucket-block > .error-banner { margin: 10px 0 4px; }
+.bucket-row { padding: 9px 0; }
+.bucket-row + .bucket-row { border-top: 1px dashed var(--border); }
+.bucket-row-name { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.bucket-row-name .bucket-small-icon { width: 30px; height: 30px; border-radius: 8px; }
+.bucket-row-name > div:last-child { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.bucket-row-name strong { overflow: hidden; color: var(--text); font-size: 12px; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
+.bucket-row-name small { color: var(--muted); font-size: 10px; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.bucket-row-status { min-width: 0; }
+.bucket-row-status .pill { max-width: 100%; overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums; }
+.bucket-row .row-actions { justify-content: flex-end; }
+.bucket-row-empty { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 12px 0; color: var(--muted); font-size: var(--font-size-hint); }
 .usage-group-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 14px; padding: 14px 0 6px; }
 .usage-group-title { display: flex; align-items: center; gap: 10px; min-width: 0; }
 .usage-group-title h4 { margin: 0; font-size: 13px; font-weight: 600; }
@@ -495,7 +510,7 @@ code { color: var(--accent); font: 13px 'SFMono-Regular', Consolas, monospace; }
 .usage-row-track { height: 6px; overflow: hidden; background: var(--panel-3); border-radius: 99px; }
 .usage-row-track span { display: block; height: 100%; background: var(--accent); border-radius: inherit; transition: width .2s ease; }
 .usage-row-track span.near-limit { background: var(--amber); }
-.usage-row-value { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.usage-row-value { grid-column: 3 / -1; text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .usage-row-value strong { font-size: 13px; font-weight: 600; }
 .usage-row-value span { color: var(--muted); font-size: 11px; }
 .overview-usage-group-heading { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 10px; margin: 20px 0 12px; }
@@ -527,6 +542,9 @@ code { color: var(--accent); font: 13px 'SFMono-Regular', Consolas, monospace; }
   .usage-row { grid-template-columns: minmax(0, 1fr) auto; gap: 6px 12px; }
   .usage-row-track { grid-column: 1 / -1; grid-row: 2; }
   .usage-row-value { grid-column: 2; grid-row: 1; }
+  .bucket-row { grid-template-columns: minmax(0, 1fr) auto; gap: 8px 12px; }
+  .bucket-row-status { grid-column: 2; grid-row: 1; justify-self: end; }
+  .bucket-row .row-actions { grid-column: 1 / -1; grid-row: 3; }
   .platform-metric-grid, .platform-metric-grid.r2-metric-grid { grid-template-columns: minmax(0, 1fr); }
 }
 
