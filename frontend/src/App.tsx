@@ -195,7 +195,7 @@ function Shell({ user, onUserChange, onLogout }: { user: User; onUserChange: (us
     </aside>
     <div className="sidebar-scrim" onClick={() => setMobileNav(false)} />
     <main className="main-area"><header className="topbar"><div className="topbar-left"><button className="icon-button mobile-menu" onClick={() => setMobileNav(true)} aria-label="打开导航" aria-expanded={mobileNav}><Menu size={21} /></button><div className="breadcrumbs"><Cloud size={16} /><span>我的空间</span><ChevronRight size={13} /><strong>{title}</strong></div></div><div className="topbar-right"><span className="environment-pill"><ShieldCheck size={14} />私有存储空间</span><RefreshButton label="刷新数据" compact onRefresh={() => queryClient.invalidateQueries({}, { throwOnError: true })} /><ThemeToggle /></div></header>
-      <div className="page-content"><Routes><Route path="/" element={<OverviewPage user={user} />} /><Route path="/files" element={<FilesPage />} /><Route path="/trash" element={<TrashPage />} /><Route path="/accounts" element={<AccountsPage />} /><Route path="/transfers" element={<TransfersPage />} /><Route path="/shares" element={<SharesPage />} /><Route path="/settings" element={<AccountSettingsPage user={user} onUserChange={onUserChange} />} /><Route path="/audit" element={<AuditPage />} /><Route path="*" element={<NotFoundPage />} /></Routes><footer className="page-footer"><span>R2 Drive <span className="footer-dot">/</span> 让文件井然有序</span><span><Cloud size={13} /> Powered by Cloudflare R2</span></footer></div>
+      <div className="page-content"><Routes><Route path="/" element={<OverviewPage />} /><Route path="/files" element={<FilesPage />} /><Route path="/trash" element={<TrashPage />} /><Route path="/accounts" element={<AccountsPage />} /><Route path="/transfers" element={<TransfersPage />} /><Route path="/shares" element={<SharesPage />} /><Route path="/settings" element={<AccountSettingsPage user={user} onUserChange={onUserChange} />} /><Route path="/audit" element={<AuditPage />} /><Route path="*" element={<NotFoundPage />} /></Routes><footer className="page-footer"><span>R2 Drive <span className="footer-dot">/</span> 让文件井然有序</span><span><Cloud size={13} /> Powered by Cloudflare R2</span></footer></div>
     </main>
     {storage?.accounts === 0 && !r2SetupPromptDismissed && <Modal title="欢迎使用 R2 Drive" onClose={dismissR2SetupPrompt}>
       <div className="empty-state">
@@ -231,13 +231,11 @@ function RefreshButton({ label, onRefresh, compact = false }: { label: string; o
 function LoadingLine() { return <div className="loading-line"><LoaderCircle className="spin" size={17} />正在加载…</div>; }
 function Pill({ tone = 'neutral', children }: { tone?: 'success' | 'warning' | 'danger' | 'neutral' | 'info'; children: ReactNode }) { return <span className={`pill ${tone}`}><span className="pill-dot" />{children}</span>; }
 
-function OverviewPage({ user }: { user: User }) {
-  const queryClient = useQueryClient();
+function OverviewPage() {
   const dashboard = useQuery({ queryKey: ['dashboard'], queryFn: () => api<Dashboard>('/dashboard') });
   const buckets = useQuery({ queryKey: ['buckets'], queryFn: () => api<BucketSummary[]>('/buckets') });
   const data = dashboard.data;
   return <>
-    <PageHeading title={`你好，${user.username}`} subtitle="查看存储容量、账号用量与空间动态。" actions={<><RefreshButton label="刷新数据" onRefresh={() => queryClient.invalidateQueries({}, { throwOnError: true })} /><Link to="/files" className="button primary"><Folder size={16} />打开我的文件</Link></>} />
     {dashboard.isError && <ErrorBanner message={messageOf(dashboard.error)} />}
     <div className="metric-grid">
       <MetricCard icon={Database} label="已连接账号" value={data?.accounts ?? '—'} note={`${data?.buckets ?? '—'} 个已挂载存储桶`} accent="blue" />
