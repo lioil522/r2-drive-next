@@ -1,12 +1,16 @@
 import type { Env, AccountRow, BucketRow, FileRow, UploadRow } from '../types';
 import { json, HttpError, readJson } from '../http';
+import type { R2UsageCounts } from '../services/r2-usage';
 
 interface SetupInput { username: string; salt: string; passwordHash: string }
 interface CredentialsInput {
   expectedUsername: string; expectedSessionVersion: number; username: string;
   salt?: string; passwordHash?: string;
 }
-interface AccountInput { id: string; name: string; accountId: string; credentialsCiphertext: string; createdAt: number }
+interface AccountInput {
+  id: string; name: string; accountId: string; credentialsCiphertext: string; createdAt: number;
+  analyticsTokenCiphertext?: string | null; usageCycleDay?: number; usageSnapshot?: R2UsageCounts;
+}
 interface BucketInput { id: string; accountId: string; name: string; quotaBytes: number; createdAt: number }
 interface UploadReservationInput {
   id: string; name: string; parentId: string | null; sizeBytes: number; contentType: string;
@@ -339,8 +343,14 @@ export class DriveCatalog {
 
   private createAccount(input: AccountInput): Response {
     if (this.sql.exec('SELECT id FROM accounts WHERE account_id = ?', input.accountId).toArray().length) throw new HttpError(409, 'This R2 account is already connected.', 'ACCOUNT_EXISTS');
-    this.sql.exec('INSERT INTO accounts(id, name, account_id, credentials_ciphertext, created_at, status) VALUES(?, ?, ?, ?, ?, ?)', input.id, input.name, input.accountId, input.credentialsCiphertext, input.createdAt, 'healthy');
-    return json({ id: input.id, name: input.name, accountId: input.accountId, createdAt: input.createdAt, status: 'healthy', bucketCount: 0, usageTokenConfigured: false, usageCycleDay: 1 }, { status: 201 });
+    const tokenCiphertext = input.analyticsTokenCiphertext ?? null;
+    const cycleDay = input.usageCycleDay ?? 1;
+    this.ctx.storage.transactionSync(() => {
+      this.sql.exec('INSERT INTO accounts(id, name, account_id, credentials_ciphertext, created_at, status) VALUES(?, ?, ?, ?, ?, ?)', input.id, input.name, input.accountId, input.credentialsCiphertext, input.createdAt, 'healthy');
+      this.setAccountUsageToken(input.id, { tokenCiphertext, cycleDay });
+      if (tokenCiphertext && input.usageSnapshot) this.saveAccountUsageSnapshot(input.id, input.usageSnapshot);
+    });
+    return json({ id: input.id, name: input.name, accountId: input.accountId, createdAt: input.createdAt, status: 'healthy', bucketCount: 0, usageTokenConfigured: Boolean(tokenCiphertext), usageCycleDay: cycleDay }, { status: 201 });
   }
 
   private getAccount(id: string): Response {

@@ -424,6 +424,8 @@ code { color: var(--accent); font: 11px 'SFMono-Regular', Consolas, monospace; }
 .stack-form small a { color: var(--accent); text-decoration: underline; }
 .modal-actions { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 9px; margin-top: 19px; }
 .form-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 18px; }
+.connect-usage-protection { display: flex; flex-direction: column; gap: 12px; min-width: 0; margin: 0; padding: 16px; border: 1px solid var(--border); border-radius: 10px; background: var(--panel-2); }
+.connect-usage-protection legend { display: inline-flex; align-items: center; gap: 6px; padding: 0 6px; color: var(--text); font-size: 12px; font-weight: 600; }
 .migration-summary, .delete-choice-summary { display: flex; align-items: center; gap: 12px; min-width: 0; padding: 14px; margin-bottom: 17px; background: #f7faf4; border: 1px solid #e9efe3; border-radius: 11px; }
 .migration-summary > div:last-child, .delete-choice-summary > div:last-child { display: flex; min-width: 0; flex-direction: column; gap: 6px; }
 .migration-summary strong, .delete-choice-summary strong { color: #647d5e; font-size: 12px; font-weight: 550; overflow-wrap: anywhere; }

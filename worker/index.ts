@@ -87,6 +87,15 @@ async function saveR2UsageToken(env: Env, accountId: string, tokenCiphertext: st
   await internalJson(env, `/accounts/${encodeURIComponent(accountId)}/usage-token`, { method: 'PUT', body: JSON.stringify({ tokenCiphertext, cycleDay }) });
 }
 
+async function validateR2UsageToken(accountId: string, token: string, cycleDay: number): Promise<R2UsageCounts> {
+  try {
+    return await fetchR2MonthlyUsage(accountId, token, cycleDay);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : 'Cloudflare Analytics 查询失败。';
+    throw new HttpError(400, `无法启用用量保护：${message}`, 'R2_ANALYTICS_TOKEN_INVALID');
+  }
+}
+
 async function resolveR2Usage(env: Env, account: AccountRow, force = false, failClosed = true): Promise<InternalR2UsageStatus & { error?: string | null }> {
   let state = await readR2UsageStatus(env, account.id);
   if (!state.tokenConfigured || !account.analytics_token_ciphertext) return state;
@@ -428,13 +437,7 @@ async function handleApi(request: Request, env: Env): Promise<Response> {
       await saveR2UsageToken(env, id, null, cycleDay);
       return json({ ok: true, tokenConfigured: false, guardEnabled: false, cycleDay, message: '尚未配置 Analytics Token；用量保护未启用。' });
     }
-    let snapshot: R2UsageCounts;
-    try {
-      snapshot = await fetchR2MonthlyUsage(account.account_id, token, cycleDay);
-    } catch (error) {
-      const message = error instanceof Error ? error.message : 'Cloudflare Analytics 查询失败。';
-      throw new HttpError(400, `无法启用用量保护：${message}`, 'R2_ANALYTICS_TOKEN_INVALID');
-    }
+    const snapshot = await validateR2UsageToken(account.account_id, token, cycleDay);
     const tokenCiphertext = suppliedToken ? await encryptJson(token, env.ENCRYPTION_KEY) : account.analytics_token_ciphertext!;
     await saveR2UsageToken(env, id, tokenCiphertext, cycleDay);
     await saveR2UsageSnapshot(env, id, snapshot);
@@ -454,11 +457,13 @@ async function handleApi(request: Request, env: Env): Promise<Response> {
       locked: Boolean(effective && (effective.classA >= Math.floor(R2_FREE_LIMITS.classA * R2_USAGE_GUARD_RATIO) || effective.classB >= Math.floor(R2_FREE_LIMITS.classB * R2_USAGE_GUARD_RATIO))) });
   }
   if (path === '/api/accounts' && method === 'POST') {
-    const input = await readJson<{ name: string; accountId: string; accessKeyId: string; secretAccessKey: string }>(request);
+    const input = await readJson<{ name: string; accountId: string; accessKeyId: string; secretAccessKey: string; analyticsToken?: string; usageCycleDay?: number }>(request);
     const name = requireString(input.name, 'name', 1, 80);
     const accountId = requireString(input.accountId, 'accountId', 32, 32).toLowerCase();
     const accessKeyId = requireString(input.accessKeyId, 'accessKeyId', 1, 256);
     const secretAccessKey = requireString(input.secretAccessKey, 'secretAccessKey', 1, 512);
+    const analyticsToken = input.analyticsToken === undefined ? '' : requireString(input.analyticsToken, 'analyticsToken', 0, 4096);
+    const usageCycleDay = input.usageCycleDay === undefined ? 1 : requireInt(input.usageCycleDay, 'usageCycleDay', 1, 31);
     const creds: AccountCredentials = { accountId, accessKeyId, secretAccessKey };
     // Avoid an unnecessary S3 ListBuckets request when the same Cloudflare account is already connected.
     const existingAccounts = await internalJson<Array<{ accountId: string }>>(env, '/accounts');
@@ -466,10 +471,13 @@ async function handleApi(request: Request, env: Env): Promise<Response> {
       throw new HttpError(409, 'This Cloudflare R2 account is already connected.', 'ACCOUNT_EXISTS');
     }
     const provider = await validateR2Credentials(creds);
+    // Validate Analytics before saving, so a bad token can be corrected and retried without leaving a connected account behind.
+    const usageSnapshot = analyticsToken ? await validateR2UsageToken(accountId, analyticsToken, usageCycleDay) : undefined;
+    const analyticsTokenCiphertext = analyticsToken ? await encryptJson(analyticsToken, env.ENCRYPTION_KEY) : null;
     const id = randomId();
     const now = Date.now();
     const credentialsCiphertext = await encryptJson(creds, env.ENCRYPTION_KEY);
-    const created = await internalJson(env, '/accounts', { method: 'POST', body: JSON.stringify({ id, name, accountId, credentialsCiphertext, createdAt: now }) });
+    const created = await internalJson(env, '/accounts', { method: 'POST', body: JSON.stringify({ id, name, accountId, credentialsCiphertext, createdAt: now, analyticsTokenCiphertext, usageCycleDay, usageSnapshot }) });
     await audit(env, 'account.created', username, id, { name, accountId });
     return json({ account: created, providerBuckets: provider.buckets }, { status: 201 });
   }
