@@ -241,11 +241,9 @@ function OverviewPage({ user }: { user: User }) {
   const queryClient = useQueryClient();
   const dashboard = useQuery({ queryKey: ['dashboard'], queryFn: () => api<Dashboard>('/dashboard') });
   const buckets = useQuery({ queryKey: ['buckets'], queryFn: () => api<BucketSummary[]>('/buckets') });
-  const jobs = useQuery({ queryKey: ['jobs'], queryFn: () => api<JobSummary[]>('/jobs') });
-  const recentJobs = (jobs.data ?? []).slice(0, 5);
   const data = dashboard.data;
   return <>
-    <PageHeading title={`你好，${user.username}`} subtitle="查看存储容量与最近任务。" actions={<><RefreshButton label="刷新数据" onRefresh={() => queryClient.invalidateQueries({}, { throwOnError: true })} /><Link to="/files" className="button primary"><Folder size={16} />打开我的文件</Link></>} />
+    <PageHeading title={`你好，${user.username}`} subtitle="查看存储容量与空间动态。" actions={<><RefreshButton label="刷新数据" onRefresh={() => queryClient.invalidateQueries({}, { throwOnError: true })} /><Link to="/files" className="button primary"><Folder size={16} />打开我的文件</Link></>} />
     {dashboard.isError && <ErrorBanner message={messageOf(dashboard.error)} />}
     <div className="metric-grid">
       <MetricCard icon={Database} label="已连接账号" value={data?.accounts ?? '—'} note={`${data?.buckets ?? '—'} 个已挂载存储桶`} accent="blue" />
@@ -254,14 +252,9 @@ function OverviewPage({ user }: { user: User }) {
       <MetricCard icon={Activity} label="运行中任务" value={data?.activeJobs ?? '—'} note={data ? `当前预占 ${formatBytes(data.reservedBytes)}` : '等待任务数据'} accent="amber" />
     </div>
     <div className="section-title-row overview-section-title"><h2>空间动态</h2></div>
-    <div className="overview-grid">
-      <section className="panel capacity-panel"><div className="panel-heading"><div><div className="panel-title">存储池容量</div><div className="panel-subtitle">按挂载的 R2 桶汇总</div></div><Link to="/accounts" className="text-link">管理存储桶 <ChevronRight size={15} /></Link></div>
-        {buckets.isLoading ? <LoadingLine /> : buckets.isError ? <ErrorBanner message={messageOf(buckets.error)} /> : !buckets.data?.length ? <EmptyState icon={Database} title="还没有存储桶" description="连接 R2 账号并挂载存储桶即可使用。" action={<Link className="button primary small" to="/accounts">连接账号<ArrowRight size={14} /></Link>} /> : <div className="capacity-list">{buckets.data.slice(0, 4).map((bucket) => <BucketCapacity key={bucket.id} bucket={bucket} />)}</div>}
-      </section>
-      <section className="panel tasks-panel"><div className="panel-heading"><div><div className="panel-title">最近任务</div><div className="panel-subtitle">上传、迁移与清理进度</div></div><Link to="/transfers" className="text-link">全部任务 <ChevronRight size={15} /></Link></div>
-        {jobs.isLoading ? <LoadingLine /> : jobs.isError ? <ErrorBanner message={messageOf(jobs.error)} /> : !recentJobs.length ? <EmptyState icon={CheckCircle2} title="暂无后台任务" description="发起文件迁移后可查看进度。" /> : <div className="recent-jobs">{recentJobs.map((job) => <JobRow key={job.id} job={job} compact />)}</div>}
-      </section>
-    </div>
+    <section className="panel capacity-panel"><div className="panel-heading"><div><div className="panel-title">存储池容量</div><div className="panel-subtitle">按挂载的 R2 桶汇总</div></div><Link to="/accounts" className="text-link">管理存储桶 <ChevronRight size={15} /></Link></div>
+      {buckets.isLoading ? <LoadingLine /> : buckets.isError ? <ErrorBanner message={messageOf(buckets.error)} /> : !buckets.data?.length ? <EmptyState icon={Database} title="还没有存储桶" description="连接 R2 账号并挂载存储桶即可使用。" action={<Link className="button primary small" to="/accounts">连接账号<ArrowRight size={14} /></Link>} /> : <div className="capacity-list">{buckets.data.slice(0, 4).map((bucket) => <BucketCapacity key={bucket.id} bucket={bucket} />)}</div>}
+    </section>
   </>;
 }
 function MetricCard({ icon: Icon, label, value, note, accent }: { icon: typeof Database; label: string; value: string | number; note: string; accent: string }) {
