@@ -166,9 +166,19 @@ function Shell({ user, onUserChange, onLogout }: { user: User; onUserChange: (us
   const navigate = useNavigate();
   const [mobileNav, setMobileNav] = useState(false);
   const [logoutError, setLogoutError] = useState('');
+  const [r2SetupPromptDismissed, setR2SetupPromptDismissed] = useState(() => {
+    try { return localStorage.getItem('r2-drive:r2-setup-prompt-dismissed') === '1'; } catch { return false; }
+  });
   const queryClient = useQueryClient();
   const dashboard = useQuery({ queryKey: ['dashboard'], queryFn: () => api<Dashboard>('/dashboard') });
   const storage = dashboard.data;
+  const dismissR2SetupPrompt = () => {
+    setR2SetupPromptDismissed(true);
+    try { localStorage.setItem('r2-drive:r2-setup-prompt-dismissed', '1'); } catch { /* Storage can be disabled by the browser. */ }
+  };
+  useEffect(() => {
+    if (storage && storage.accounts > 0) dismissR2SetupPrompt();
+  }, [storage?.accounts]);
   useEffect(() => {
     const closeNav = (event: KeyboardEvent) => { if (event.key === 'Escape') setMobileNav(false); };
     window.addEventListener('keydown', closeNav);
@@ -192,6 +202,17 @@ function Shell({ user, onUserChange, onLogout }: { user: User; onUserChange: (us
     <main className="main-area"><header className="topbar"><div className="topbar-left"><button className="icon-button mobile-menu" onClick={() => setMobileNav(true)} aria-label="打开导航" aria-expanded={mobileNav}><Menu size={21} /></button><div className="breadcrumbs"><Cloud size={16} /><span>我的空间</span><ChevronRight size={13} /><strong>{title}</strong></div></div><div className="topbar-right"><span className="environment-pill"><ShieldCheck size={14} />私有存储空间</span><RefreshButton label="刷新数据" compact onRefresh={() => queryClient.invalidateQueries({}, { throwOnError: true })} /><ThemeToggle /></div></header>
       <div className="page-content"><Routes><Route path="/" element={<OverviewPage user={user} />} /><Route path="/files" element={<FilesPage />} /><Route path="/trash" element={<TrashPage />} /><Route path="/accounts" element={<AccountsPage />} /><Route path="/transfers" element={<TransfersPage />} /><Route path="/shares" element={<SharesPage />} /><Route path="/settings" element={<AccountSettingsPage user={user} onUserChange={onUserChange} />} /><Route path="/audit" element={<AuditPage />} /><Route path="*" element={<NotFoundPage />} /></Routes><footer className="page-footer"><span>R2 Drive <span className="footer-dot">/</span> 让文件井然有序</span><span><Cloud size={13} /> Powered by Cloudflare R2</span></footer></div>
     </main>
+    {storage?.accounts === 0 && !r2SetupPromptDismissed && <Modal title="欢迎使用 R2 Drive" onClose={dismissR2SetupPrompt}>
+      <div className="empty-state">
+        <div className="empty-icon"><Cloud size={24} /></div>
+        <strong>先连接你的 Cloudflare R2 账号</strong>
+        <p>连接账号后即可选择并挂载存储桶，开始管理文件。请准备 Cloudflare Account ID 和 R2 API Token 的 Access Key ID、Secret Access Key。</p>
+        <div className="modal-actions">
+          <button type="button" className="button secondary" onClick={dismissR2SetupPrompt}>稍后再说</button>
+          <button type="button" className="button primary" onClick={() => { dismissR2SetupPrompt(); navigate('/accounts', { state: { openR2Connect: true } }); }}><Cloud size={16} />立即绑定账号</button>
+        </div>
+      </div>
+    </Modal>}
   </div>;
 }
 
@@ -305,14 +326,20 @@ function FilesPage() {
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   useEffect(() => { setSelectedIds([]); }, [parentId, search, category]);
   const [error, setError] = useState('');
-  const [uploadProgress, setUploadProgress] = useState<{ name: string; loaded: number; total: number; status: string } | null>(null);
+  const [uploadProgress, setUploadProgress] = useState<{ name: string; loaded: number; total: number; status: string; strategy?: UploadSession['strategy'] } | null>(null);
   const [resumeId, setResumeId] = useState<string | null>(null);
+  const uploadAbortController = useRef<AbortController | null>(null);
+  useEffect(() => {
+    if (!notice) return;
+    const timeout = window.setTimeout(() => setNotice(''), 5000);
+    return () => window.clearTimeout(timeout);
+  }, [notice]);
   const fileInput = useRef<HTMLInputElement>(null);
   const resumeInput = useRef<HTMLInputElement>(null);
   const files = useQuery({ queryKey: ['files', parentId], queryFn: () => api<FileItem[]>(`/files${parentId ? `?parentId=${encodeURIComponent(parentId)}` : ''}`) });
   const buckets = useQuery({ queryKey: ['buckets'], queryFn: () => api<BucketSummary[]>('/buckets') });
   const folders = useQuery({ queryKey: ['folders'], queryFn: () => api<FileItem[]>('/folders') });
-  const uploads = useQuery({ queryKey: ['uploads'], queryFn: () => api<UploadSession[]>('/uploads'), refetchInterval: uploadProgress ? 2000 : false });
+  const uploads = useQuery({ queryKey: ['uploads'], queryFn: () => api<UploadSession[]>('/uploads'), refetchInterval: uploadBusy ? 2000 : false });
   const filtered = useMemo(() => (files.data ?? []).filter((file) =>
     file.name.toLowerCase().includes(search.toLowerCase()) && (category === 'all' || getFileCategory(file) === category)
   ).sort((a, b) => Number(b.isFolder) - Number(a.isFolder) || (sort === 'name' ? a.name.localeCompare(b.name, 'zh-CN', { numeric: true }) : sort === 'size' ? b.sizeBytes - a.sizeBytes : b.updatedAt - a.updatedAt)), [files.data, search, category, sort]);
@@ -384,24 +411,32 @@ function FilesPage() {
     }
     if (session.strategy === 'single') {
       if (!uploadUrl) throw new Error('普通上传链接已过期或不存在，请重新上传。');
-      setUploadProgress({ name: file.name, loaded: 0, total: file.size, status: '正在上传…' });
-      await xhrPut(uploadUrl, file, (loaded) => setUploadProgress({ name: file.name, loaded, total: file.size, status: '正在上传…' }), file.type || 'application/octet-stream');
-      setUploadProgress({ name: file.name, loaded: file.size, total: file.size, status: '正在校验并提交…' });
+      setUploadProgress({ name: file.name, loaded: 0, total: file.size, status: '正在上传…', strategy: session.strategy });
+      await xhrPut(uploadUrl, file, (loaded) => setUploadProgress({ name: file.name, loaded, total: file.size, status: '正在上传…', strategy: session.strategy }), file.type || 'application/octet-stream');
+      setUploadProgress({ name: file.name, loaded: file.size, total: file.size, status: '正在校验并提交…', strategy: session.strategy });
       await api(`/uploads/${session.id}/complete`, { method: 'POST', body: '{}' });
     } else {
+      const uploadController = new AbortController();
+      uploadAbortController.current = uploadController;
+      const signal = uploadController.signal;
+      setUploadProgress({ name: file.name, loaded: 0, total: file.size, status: '正在准备分段上传…', strategy: session.strategy });
       const remote = await api<{ parts: Array<{ partNumber: number; etag: string; size: number }> }>(`/uploads/${session.id}/parts`);
+      if (signal.aborted) throw new DOMException('Upload paused.', 'AbortError');
       const completed = new Set(remote.parts.map((part) => part.partNumber));
       let confirmedBytes = remote.parts.reduce((sum, part) => sum + part.size, 0);
-      setUploadProgress({ name: file.name, loaded: confirmedBytes, total: file.size, status: `已恢复 ${completed.size}/${session.partCount} 个分段` });
+      setUploadProgress({ name: file.name, loaded: confirmedBytes, total: file.size, status: `已恢复 ${completed.size}/${session.partCount} 个分段`, strategy: session.strategy });
       const todo = Array.from({ length: session.partCount }, (_, i) => i + 1).filter((part) => !completed.has(part));
       for (let offset = 0; offset < todo.length; offset += 3) {
+        if (signal.aborted) throw new DOMException('Upload paused.', 'AbortError');
         // Sign only the current concurrency window so URLs do not expire while queued locally.
         const batch = todo.slice(offset, offset + 3);
         const signed = await api<{ parts: Array<{ partNumber: number; url: string }> }>('/uploads/' + session.id + '/parts/sign', jsonBody({ partNumbers: batch }));
+        if (signal.aborted) throw new DOMException('Upload paused.', 'AbortError');
         const activeProgress = new Map<number, number>();
         let cursor = 0;
         const worker = async () => {
           while (true) {
+            if (signal.aborted) throw new DOMException('Upload paused.', 'AbortError');
             const index = cursor++;
             if (index >= signed.parts.length) return;
             const part = signed.parts[index];
@@ -411,17 +446,18 @@ function FilesPage() {
             await xhrPut(part.url, blob, (loaded) => {
               activeProgress.set(part.partNumber, loaded);
               const active = Array.from(activeProgress.values()).reduce((sum, n) => sum + n, 0);
-              setUploadProgress({ name: file.name, loaded: Math.min(file.size, confirmedBytes + active), total: file.size, status: `上传分段 ${completed.size + activeProgress.size}/${session.partCount}` });
-            });
+              setUploadProgress({ name: file.name, loaded: Math.min(file.size, confirmedBytes + active), total: file.size, status: `上传分段 ${completed.size + activeProgress.size}/${session.partCount}`, strategy: session.strategy });
+            }, undefined, signal);
             activeProgress.delete(part.partNumber);
             completed.add(part.partNumber);
             confirmedBytes += blob.size;
-            setUploadProgress({ name: file.name, loaded: Math.min(file.size, confirmedBytes), total: file.size, status: `已上传 ${completed.size}/${session.partCount} 个分段` });
+            setUploadProgress({ name: file.name, loaded: Math.min(file.size, confirmedBytes), total: file.size, status: `已上传 ${completed.size}/${session.partCount} 个分段`, strategy: session.strategy });
           }
         };
         await Promise.all([worker(), worker(), worker()]);
       }
-      setUploadProgress({ name: file.name, loaded: file.size, total: file.size, status: '正在校验并提交…' });
+      uploadAbortController.current = null;
+      setUploadProgress({ name: file.name, loaded: file.size, total: file.size, status: '正在校验并提交…', strategy: session.strategy });
       await api(`/uploads/${session.id}/complete`, { method: 'POST', body: '{}' });
     }
     setUploadProgress(null);
@@ -439,8 +475,15 @@ function FilesPage() {
     try {
       for (const file of batch) await runUpload(file, existingId);
       setNotice(`已上传 ${batch.length} 个文件。`);
-    } catch (e) { setError(messageOf(e)); setUploadProgress(null); }
+    } catch (e) {
+      if (e instanceof DOMException && e.name === 'AbortError') {
+        setUploadProgress((progress) => progress ? { ...progress, status: '已暂停，可选择原文件继续上传' } : null);
+        setNotice('当前文件已暂停，已上传分段会保留；批次中尚未开始的文件请重新选择上传。');
+        void queryClient.invalidateQueries({ queryKey: ['uploads'] });
+      } else { setError(messageOf(e)); setUploadProgress(null); }
+    }
     finally {
+      uploadAbortController.current = null;
       uploadLock.current = false; setUploadBusy(false); setResumeId(null);
       if (fileInput.current) fileInput.current.value = '';
       if (resumeInput.current) resumeInput.current.value = '';
@@ -467,7 +510,7 @@ function FilesPage() {
       <span className="file-category-hint">{filtered.length} 个项目</span>
     </div>
     {selectedIds.length > 0 && <div className="bulk-toolbar"><span>已选择 <strong>{selectedIds.length}</strong> 项</span><button className="button secondary small" onClick={() => { const chosen = filtered.filter((file) => selectedIds.includes(file.id)); setMovingToFolder(chosen); }}><Move size={14} />移动到文件夹</button><button className="button danger small" onClick={() => { const chosen = filtered.filter((file) => selectedIds.includes(file.id)); if (chosen.length) setDeletingItems(chosen); }} disabled={deleteChoiceMutation.isPending}><Trash2 size={14} />删除所选</button><button className="button ghost small" onClick={() => setSelectedIds([])}>取消选择</button></div>}
-    {uploadProgress && <div className="upload-progress-panel"><div className="upload-progress-icon"><UploadCloud size={18} /></div><div className="upload-progress-body"><div className="upload-progress-top"><strong>{uploadProgress.name}</strong><span>{uploadProgress.status}</span></div><div className="progress-track"><span style={{ width: `${percent(uploadProgress.loaded, uploadProgress.total)}%` }} /></div><div className="upload-progress-bottom"><span>{formatBytes(uploadProgress.loaded)} / {formatBytes(uploadProgress.total)}</span><span>{Math.round(percent(uploadProgress.loaded, uploadProgress.total))}%</span></div></div></div>}
+    {uploadProgress && <div className="upload-progress-panel"><div className="upload-progress-icon"><UploadCloud size={18} /></div><div className="upload-progress-body"><div className="upload-progress-top"><strong>{uploadProgress.name}</strong><span>{uploadProgress.status}</span></div><div className="progress-track"><span style={{ width: `${percent(uploadProgress.loaded, uploadProgress.total)}%` }} /></div><div className="upload-progress-bottom"><span>{formatBytes(uploadProgress.loaded)} / {formatBytes(uploadProgress.total)}</span><span>{Math.round(percent(uploadProgress.loaded, uploadProgress.total))}%</span></div></div>{uploadAbortController.current ? <button type="button" className="button secondary small" onClick={() => uploadAbortController.current?.abort()}>暂停</button> : uploadBusy && uploadProgress.strategy === 'single' ? <span className="upload-pause-hint">普通上传不支持暂停</span> : null}</div>}
     {(uploads.data ?? []).filter((upload) => upload.parentId === parentId && !['complete', 'aborted'].includes(upload.status)).length > 0 && <div className="pending-upload-list">{(uploads.data ?? []).filter((upload) => upload.parentId === parentId && !['complete', 'aborted'].includes(upload.status)).map((upload) => <div className="pending-upload" key={upload.id}><div className="pending-upload-icon"><File size={16} /></div><div className="pending-upload-meta"><strong>{upload.name}</strong><span>{formatBytes(upload.sizeBytes)} · {upload.strategy === 'multipart' ? '支持断点续传' : '普通上传'} · {upload.status}</span></div><div className="pending-actions">{upload.strategy === 'multipart' && ['uploading', 'verifying'].includes(upload.status) && <button className="button secondary small" onClick={() => { setResumeId(upload.id); resumeInput.current?.click(); }}>{upload.status === 'verifying' ? '恢复提交' : '选择文件续传'}</button>}<button className="icon-button danger-hover" title="取消上传" onClick={() => abortMutation.mutate(upload.id)}><X size={16} /></button></div></div>)}</div>}
     <section className="panel file-panel">
       <div className="panel-heading"><div><div className="panel-title">{crumbs[crumbs.length - 1].name}<span className="count-chip">{filtered.length}</span></div><div className="panel-subtitle">让每一份文件，都有迹可循</div></div><div className="file-view-controls"><select aria-label="文件排序方式" value={sort} onChange={(event) => setSort(event.target.value as FileSort)}><option value="updated">最近更新</option><option value="name">名称 A–Z</option><option value="size">大小优先</option></select><div className="view-switch" role="group" aria-label="文件视图"><button className={view === 'list' ? 'active' : ''} aria-label="列表视图" aria-pressed={view === 'list'} onClick={() => setView('list')}><List size={17} /></button><button className={view === 'grid' ? 'active' : ''} aria-label="网格视图" aria-pressed={view === 'grid'} onClick={() => setView('grid')}><LayoutGrid size={16} /></button></div><RefreshButton label="刷新文件" compact onRefresh={() => ensureQueriesRefreshed([files.refetch(), uploads.refetch(), folders.refetch()])} /></div></div>
@@ -602,6 +645,8 @@ function ShareDialog({ file, onClose, onSubmit, busy, error }: { file: FileItem;
 }
 
 function AccountsPage() {
+  const location = useLocation();
+  const navigate = useNavigate();
   const queryClient = useQueryClient();
   const accounts = useQuery({ queryKey: ['accounts'], queryFn: () => api<AccountSummary[]>('/accounts') });
   const buckets = useQuery({ queryKey: ['buckets'], queryFn: () => api<BucketSummary[]>('/buckets') });
@@ -646,8 +691,15 @@ function AccountsPage() {
   const [newBucketName, setNewBucketName] = useState('');
   const [bucketCreatedNotice, setBucketCreatedNotice] = useState('');
   const [attachNotice, setAttachNotice] = useState('');
-  const [quotaGb, setQuotaGb] = useState('10');
+  const [quotaGb, setQuotaGb] = useState('9.8');
   const [error, setError] = useState('');
+  useEffect(() => {
+    const routeState = location.state;
+    if (typeof routeState === 'object' && routeState !== null && 'openR2Connect' in routeState && routeState.openR2Connect === true) {
+      setShowConnect(true);
+      navigate(location.pathname, { replace: true, state: null });
+    }
+  }, [location.pathname, location.state, navigate]);
   const connectMutation = useMutation({ mutationFn: () => api<{ account: AccountSummary; providerBuckets: ProviderBucket[] }>('/accounts', jsonBody({ name: accountName, accountId, accessKeyId, secretAccessKey, analyticsToken: connectAnalyticsToken.trim() || undefined, usageCycleDay: Number(connectUsageCycleDay) })), onSuccess: (response) => { setAttachedAccountId(response.account.id); setProviderBuckets(response.providerBuckets); setBucketName(''); setBucketPickerOnly(true); setAccountId(''); setAccessKeyId(''); setSecretAccessKey(''); setConnectAnalyticsToken(''); setConnectUsageCycleDay('1'); setAccountName(response.account.name); setError(''); void queryClient.invalidateQueries({ queryKey: ['accounts'] }); void queryClient.invalidateQueries({ queryKey: ['account-usage'] }); }, onError: (e) => setError(messageOf(e)) });
   const remoteBucketsMutation = useMutation({ mutationFn: async (id: string) => ({ id, ...(await api<{ buckets: ProviderBucket[] }>(`/accounts/${id}/remote-buckets`)) }), onSuccess: (response) => { setAttachedAccountId(response.id); setProviderBuckets(response.buckets); setBucketName(''); setNewBucketName(''); setBucketCreatedNotice(''); setBucketPickerOnly(true); setAttachNotice(''); setError(''); setShowConnect(true); }, onError: (e) => { setError(messageOf(e)); window.alert(`读取 R2 存储桶失败：${messageOf(e)}`); } });
   const attachMutation = useMutation({ mutationFn: () => api<{ corsConfigured?: boolean; corsOrigin?: string; corsError?: string }>('/buckets', jsonBody({ accountId: attachedAccountId, name: bucketName, quotaBytes: Math.round(Number(quotaGb) * 1024 ** 3) })), onSuccess: (response) => { setBucketName(''); setBucketCreatedNotice(''); setAttachNotice(response.corsConfigured ? `桶已挂载，并已自动配置 CORS（${response.corsOrigin}）。` : `桶已挂载，但自动配置 CORS 未成功：${response.corsError ?? '未知错误'}。挂载完成后可在“已挂载存储桶”列表点击盾牌图标重试。`); setError(''); void queryClient.invalidateQueries({ queryKey: ['buckets'] }); void queryClient.invalidateQueries({ queryKey: ['dashboard'] }); void queryClient.invalidateQueries({ queryKey: ['accounts'] }); }, onError: (e) => setError(messageOf(e)) });
@@ -689,7 +741,7 @@ function AccountsPage() {
         <form className="create-bucket-form" onSubmit={(e) => { e.preventDefault(); createRemoteBucketMutation.mutate({ accountId: attachedAccountId, name: newBucketName.trim() }); }}><label>新建 R2 存储桶<input value={newBucketName} onChange={(e) => { setNewBucketName(e.target.value); setBucketCreatedNotice(''); }} placeholder="例如：my-new-bucket" minLength={3} maxLength={63} pattern="[a-z0-9][a-z0-9-]{1,61}[a-z0-9]" autoComplete="off" spellCheck={false} required /><small>3–63 位小写字母、数字和连字符，首尾为字母或数字。</small></label><button className="button secondary" disabled={createRemoteBucketMutation.isPending || !attachedAccountId || !newBucketName.trim()}>{createRemoteBucketMutation.isPending ? <LoaderCircle className="spin" size={15} /> : <Database size={15} />}{createRemoteBucketMutation.isPending ? '创建中…' : '创建桶'}</button></form>
         <HelpDetails title="创建权限与跨域访问"><p>创建和列桶需要 R2 API Token 的 Admin Read & Write 权限；修改 CORS 需要桶管理权限。自动 CORS 仅允许当前站点来源，不会公开桶内容。</p></HelpDetails>
         {bucketCreatedNotice && <div className={bucketCreatedNotice.includes('自动配置 CORS 未成功') ? 'warning-inline' : 'success-inline'}><CheckCircle2 size={15} />{bucketCreatedNotice}</div>}
-        {providerBuckets.length > 0 && <form className="attach-form" onSubmit={(e) => { e.preventDefault(); setAttachNotice(''); attachMutation.mutate(); }}><label>选择存储桶<select value={bucketName} onChange={(e) => setBucketName(e.target.value)} required><option value="">请选择…</option>{providerBuckets.map((bucket) => <option key={bucket.name} value={bucket.name}>{bucket.name}</option>)}</select></label><label>管理配额（GiB）<input type="number" value={quotaGb} onChange={(e) => setQuotaGb(e.target.value)} min="0.001" step="0.001" required /></label><button className="button primary" disabled={attachMutation.isPending || !bucketName}>{attachMutation.isPending ? '挂载中…' : '挂载所选桶'}</button></form>}
+        {providerBuckets.length > 0 && <form className="attach-form" onSubmit={(e) => { e.preventDefault(); setAttachNotice(''); attachMutation.mutate(); }}><label>选择存储桶<select value={bucketName} onChange={(e) => setBucketName(e.target.value)} required><option value="">请选择…</option>{providerBuckets.map((bucket) => <option key={bucket.name} value={bucket.name}>{bucket.name}</option>)}</select></label><label>管理配额（GiB）<input type="number" value={quotaGb} onChange={(e) => setQuotaGb(e.target.value)} min="0.001" step="0.001" required /></label><button className="button primary" disabled={attachMutation.isPending || !bucketName}>{attachMutation.isPending ? '挂载中…' : '挂载所选桶'}</button><small className="quota-hint">默认 9.8 GiB，较 10 GiB 预留约 200 MiB 安全余量；可按需调整。</small></form>}
         {attachNotice && <div className={attachNotice.includes('但自动配置 CORS') ? 'warning-inline' : 'success-inline'}><CheckCircle2 size={15} />{attachNotice}</div>}
       </div>}
       {error && <ErrorBanner message={error} />}
