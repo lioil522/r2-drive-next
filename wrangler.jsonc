@@ -1,7 +1,14 @@
 {
   "$schema": "./node_modules/wrangler/config-schema.json",
   "name": "r2-drive-next",
-  "main": "worker/index.ts",
+  // NOTE: 指向 build-worker.mjs 预打包的产物，而非原始 TypeScript 入口。
+  // 配合 no_bundle 使用，确保 AWS SDK v3 的 XML 解析器走 Node.js 实现，
+  // 避免在 Workers 运行时中因缺少 DOMParser 而报错。
+  "main": "dist-worker/index.mjs",
+  "no_bundle": true,
+  "build": {
+    "command": "node scripts/build-worker.mjs"
+  },
   "compatibility_date": "2026-10-23",
   "compatibility_flags": ["nodejs_compat"],
   "assets": {

@@ -7,7 +7,7 @@ const required = [
   'wrangler.jsonc', 'worker/index.ts', 'worker/durable-objects/drive-catalog.ts',
   'worker/durable-objects/job-coordinator.ts', 'frontend/index.html', 'frontend/src/App.tsx',
   'packages/contracts/api.ts', '.dev.vars.example', 'README.md',
-  'scripts/run-wrangler.mjs',
+  'scripts/run-wrangler.mjs', 'scripts/build-worker.mjs',
 ];
 const errors = [];
 for (const name of required) {
@@ -15,8 +15,14 @@ for (const name of required) {
   catch { errors.push(`Missing required deployment file: ${name}`); }
 }
 const config = await readFile(resolve(root, 'wrangler.jsonc'), 'utf8').catch(() => '');
-for (const needle of ['"main": "worker/index.ts"', '"class_name": "DriveCatalog"', '"class_name": "JobCoordinator"', '"new_sqlite_classes"', '"assets"']) {
+// NOTE: Cloudflare Git 集成直接执行 `wrangler deploy`，不会经过 run-wrangler.mjs，
+// 因此必须通过 build.command + no_bundle 让项目自己的 esbuild 打包 Worker。
+for (const needle of ['"main": "dist-worker/index.mjs"', '"no_bundle": true', '"command": "node scripts/build-worker.mjs"', '"class_name": "DriveCatalog"', '"class_name": "JobCoordinator"', '"new_sqlite_classes"', '"assets"']) {
   if (!config.includes(needle)) errors.push(`wrangler.jsonc is missing expected configuration: ${needle}`);
+}
+const workerBuilder = await readFile(resolve(root, 'scripts/build-worker.mjs'), 'utf8').catch(() => '');
+if (!workerBuilder.includes("const conditions = ['workerd', 'worker', 'import'];") || !workerBuilder.includes("platform: 'neutral'")) {
+  errors.push("scripts/build-worker.mjs must use conditions ['workerd', 'worker', 'import'] with platform 'neutral' (no browser/node conditions).");
 }
 const wranglerRunner = await readFile(resolve(root, 'scripts/run-wrangler.mjs'), 'utf8').catch(() => '');
 if (!wranglerRunner.includes("WRANGLER_BUILD_CONDITIONS: wranglerBuildConditions") || !wranglerRunner.includes("WRANGLER_BUILD_PLATFORM: wranglerBuildPlatform") || !wranglerRunner.includes("condition !== 'browser'") || !wranglerRunner.includes("'workerd,worker'") || !wranglerRunner.includes("const wranglerBuildPlatform = 'node'")) {

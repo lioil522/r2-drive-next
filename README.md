@@ -53,7 +53,15 @@ React / Vite ── same-origin /api/* ── Cloudflare Worker
 
 ## Cloudflare Workers 的 S3 XML 解析兼容性
 
-AWS SDK v3 的部分版本会在 Wrangler 默认构建条件下选中浏览器 XML 解析器，而该解析路径依赖 Workers 环境不提供的 DOM 全局对象。项目的 `scripts/run-wrangler.mjs` 同时设置 `WRANGLER_BUILD_CONDITIONS=workerd,worker` 与 `WRANGLER_BUILD_PLATFORM=node`。只删除 `browser` 条件是不够的：当 esbuild 平台仍为 `browser` 时，Wrangler 会隐式重新启用该条件，导致 AWS SDK 再次加载依赖 `DOMParser` 的 XML 解析器。请通过 `npm run dev`、`npm run deploy` 启动 Wrangler，启动时应能看到 `[wrangler] build conditions=workerd,worker; platform=node`。项目的 `wrangler.jsonc` 启用了 `nodejs_compat`。如果手动设置环境变量，请不要将构建平台改回 `browser`。
+AWS SDK v3 在 Wrangler 默认构建条件下会选中浏览器 XML 解析器，该解析器依赖 Workers 环境不提供的 `DOMParser`，线上表现为添加账号时报 `DOMParser is not defined ... Deserialization error`。
+
+**当前方案（预打包）：** `wrangler.jsonc` 通过 `build.command` 调用 `scripts/build-worker.mjs`，用 esbuild 以 `platform: 'neutral'`、`conditions: ['workerd', 'worker', 'import']` 把 `worker/index.ts` 打包为 `dist-worker/index.mjs`，再以 `no_bundle: true` 让 Wrangler 直接上传该产物。因此无论是 `npm run deploy`、GitHub Actions，还是 **Cloudflare Dashboard 的 Workers Git 集成**直接执行 `npx wrangler deploy`，都会自动走同一套构建，不需要在控制台配置 `WRANGLER_BUILD_CONDITIONS` / `WRANGLER_BUILD_PLATFORM`。
+
+- 不要在条件中加入 `node`，也不要改用 `platform: 'node'`：`@smithy/*` 的 `node` 条件指向 CJS 产物，会在 Workers 中出现 `Dynamic require of "node:stream" is not supported`。
+- 不要使用 `packages: 'external'`：`no_bundle` 模式下 Wrangler 不会再解析依赖，会报 `No such module "@aws-sdk/client-s3"`。
+- 使用 Dashboard Git 集成时，构建命令需生成前端 `dist/`（如 `npm run build`），部署命令保持 `npx wrangler deploy` 即可。
+
+以下为旧方案说明，仅供参考：项目的 `scripts/run-wrangler.mjs` 同时设置 `WRANGLER_BUILD_CONDITIONS=workerd,worker` 与 `WRANGLER_BUILD_PLATFORM=node`。只删除 `browser` 条件是不够的：当 esbuild 平台仍为 `browser` 时，Wrangler 会隐式重新启用该条件，导致 AWS SDK 再次加载依赖 `DOMParser` 的 XML 解析器。请通过 `npm run dev`、`npm run deploy` 启动 Wrangler，启动时应能看到 `[wrangler] build conditions=workerd,worker; platform=node`。项目的 `wrangler.jsonc` 启用了 `nodejs_compat`。如果手动设置环境变量，请不要将构建平台改回 `browser`。
 
 请使用 `npm run dev` 进行本地开发，并使用 `npm run deploy` 发布；CI 部署也调用同一脚本。这个兼容层只修复 XML 响应解析，并不代表已经完成真实 R2 账号的端到端验收。
 
@@ -247,7 +255,7 @@ npx wrangler deploy
 
 ## AWS SDK XML 解析与 Wrangler
 
-AWS SDK v3 的部分版本会在 Wrangler 默认构建条件下选中浏览器 XML 解析器，而该解析路径还依赖 Workers 环境不提供的 DOM 全局对象。项目的 `scripts/run-wrangler.mjs` 默认设置 `WRANGLER_BUILD_CONDITIONS=workerd,worker`，并主动移除 `browser` 条件，避开这条解析路径。请通过 `npm run dev`、`npm run deploy` 或项目脚本启动 Wrangler；如果设置了 `WRANGLER_BUILD_CONDITIONS`，脚本也会过滤 `browser`。生产 Worker 不再引入 DOM polyfill，也不需要 `@xmldom/xmldom` 依赖。
+见上文「Cloudflare Workers 的 S3 XML 解析兼容性」。Worker 现在由 `scripts/build-worker.mjs` 预打包，部署方式无关（本地、GitHub Actions、Dashboard Git 集成均生效）。生产 Worker 不引入 DOM polyfill，也不需要 `@xmldom/xmldom` 依赖。
 
 ## v0.1.11 操作说明
 
