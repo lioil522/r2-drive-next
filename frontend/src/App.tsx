@@ -330,6 +330,8 @@ function FilesPage() {
   const [uploadProgress, setUploadProgress] = useState<UploadProgress | null>(null);
   const [uploadBatch, setUploadBatch] = useState<UploadBatch | null>(null);
   const uploadBatchRef = useRef<UploadBatch | null>(null);
+  // The file in flight already has the progress panel; hide its duplicate resume card.
+  const [activeUploadId, setActiveUploadId] = useState<string | null>(null);
   const [resumeId, setResumeId] = useState<string | null>(null);
   const uploadAbortController = useRef<AbortController | null>(null);
   useEffect(() => {
@@ -393,6 +395,7 @@ function FilesPage() {
       if (session.fingerprint !== `${file.name}:${file.size}:${file.lastModified}`) throw new Error('所选文件与该上传会话不匹配，请选择名称、大小和修改时间相同的文件。');
       if (session.strategy !== 'multipart') throw new Error('普通上传不支持断点续传，请取消旧会话后重新上传。');
       if (session.status !== 'uploading' && session.status !== 'verifying') throw new Error(`当前上传状态为 ${session.status}，无法续传；可取消会话后重新上传。`);
+      setActiveUploadId(session.id);
       setUploadProgress({ name: file.name, loaded: 0, total: file.size, status: session.status === 'verifying' ? '正在恢复提交状态…' : '正在恢复上传…' });
       if (session.status === 'verifying') {
         // A previous request may have completed R2 multipart but died before the catalog
@@ -410,6 +413,7 @@ function FilesPage() {
       const response = await api<{ session: UploadSession; uploadUrl: string | null }>('/uploads', jsonBody({ name: file.name, sizeBytes: file.size, contentType: file.type || 'application/octet-stream', parentId, fingerprint: `${file.name}:${file.size}:${file.lastModified}` }));
       session = response.session;
       uploadUrl = response.uploadUrl;
+      setActiveUploadId(session.id);
       setUploadProgress({ name: file.name, loaded: 0, total: file.size, status: '正在初始化上传…' });
     }
     if (session.strategy === 'single') {
@@ -512,6 +516,7 @@ function FilesPage() {
       uploadAbortController.current = null;
       uploadLock.current = false; setUploadBusy(false); setResumeId(null);
       uploadBatchRef.current = null; setUploadBatch(null);
+      setActiveUploadId(null);
       if (fileInput.current) fileInput.current.value = '';
       if (resumeInput.current) resumeInput.current.value = '';
     }
@@ -528,6 +533,8 @@ function FilesPage() {
 
   const activeBatch = uploadBatch && uploadBatch.count > 1 ? uploadBatch : null;
   const shownUpload = uploadProgress ? uploadProgressView(uploadProgress, activeBatch) : null;
+  // Keep resumable/other sessions visible, but not the one already shown by the progress panel.
+  const pendingUploads = (uploads.data ?? []).filter((upload) => upload.parentId === parentId && !['complete', 'aborted'].includes(upload.status) && upload.id !== activeUploadId);
 
   return <div className="files-workspace">
     <PageHeading title="我的文件" subtitle="管理、预览和分享文件。" actions={<><button className="button secondary" onClick={() => setFolderDialog(true)}><FolderPlus size={16} />新建文件夹</button><button className="button primary" disabled={uploadBusy} onClick={() => fileInput.current?.click()}>{uploadBusy ? <LoaderCircle className="spin" size={16} /> : <UploadCloud size={16} />}{uploadBusy ? '正在上传…' : '上传文件'}</button><input ref={fileInput} className="visually-hidden" aria-label="选择上传文件" type="file" multiple disabled={uploadBusy} onChange={(e) => void onFilesSelected(e.target.files)} /><input ref={resumeInput} className="visually-hidden" aria-label="选择续传文件" type="file" disabled={uploadBusy} onChange={(e) => void onFilesSelected(e.target.files, resumeId ?? undefined)} /></>} />
@@ -541,7 +548,7 @@ function FilesPage() {
     </div>
     {selectedIds.length > 0 && <div className="bulk-toolbar"><span>已选择 <strong>{selectedIds.length}</strong> 项</span><button className="button secondary small" onClick={() => { const chosen = filtered.filter((file) => selectedIds.includes(file.id)); setMovingToFolder(chosen); }}><Move size={14} />移动到文件夹</button><button className="button danger small" onClick={() => { const chosen = filtered.filter((file) => selectedIds.includes(file.id)); if (chosen.length) setDeletingItems(chosen); }} disabled={deleteChoiceMutation.isPending}><Trash2 size={14} />删除所选</button><button className="button ghost small" onClick={() => setSelectedIds([])}>取消选择</button></div>}
     {uploadProgress && shownUpload && <div className="upload-progress-panel"><div className="upload-progress-icon"><UploadCloud size={18} /></div><div className="upload-progress-body"><div className="upload-progress-top"><strong>{activeBatch ? `正在上传 ${activeBatch.index}/${activeBatch.count} 个文件` : uploadProgress.name}</strong><span title={activeBatch ? `${uploadProgress.name} · ${uploadProgress.status}` : uploadProgress.status}>{activeBatch ? `${uploadProgress.name} · ${uploadProgress.status}` : uploadProgress.status}</span></div><div className="progress-track"><span style={{ width: `${percent(shownUpload.loaded, shownUpload.total)}%` }} /></div><div className="upload-progress-bottom"><span>{formatBytes(shownUpload.loaded)} / {formatBytes(shownUpload.total)}</span><span>{Math.round(percent(shownUpload.loaded, shownUpload.total))}%</span></div></div>{uploadAbortController.current ? <button type="button" className="button secondary small" onClick={() => uploadAbortController.current?.abort()}>暂停</button> : uploadBusy && uploadProgress.strategy === 'single' ? <span className="upload-pause-hint">普通上传不支持暂停</span> : null}</div>}
-    {(uploads.data ?? []).filter((upload) => upload.parentId === parentId && !['complete', 'aborted'].includes(upload.status)).length > 0 && <div className="pending-upload-list">{(uploads.data ?? []).filter((upload) => upload.parentId === parentId && !['complete', 'aborted'].includes(upload.status)).map((upload) => <div className="pending-upload" key={upload.id}><div className="pending-upload-icon"><File size={16} /></div><div className="pending-upload-meta"><strong>{upload.name}</strong><span>{formatBytes(upload.sizeBytes)} · {upload.strategy === 'multipart' ? '支持断点续传' : '普通上传'} · {upload.status}</span></div><div className="pending-actions">{upload.strategy === 'multipart' && ['uploading', 'verifying'].includes(upload.status) && <button className="button secondary small" onClick={() => { setResumeId(upload.id); resumeInput.current?.click(); }}>{upload.status === 'verifying' ? '恢复提交' : '选择文件续传'}</button>}<button className="icon-button danger-hover" title="取消上传" onClick={() => abortMutation.mutate(upload.id)}><X size={16} /></button></div></div>)}</div>}
+    {pendingUploads.length > 0 && <div className="pending-upload-list">{pendingUploads.map((upload) => <div className="pending-upload" key={upload.id}><div className="pending-upload-icon"><File size={16} /></div><div className="pending-upload-meta"><strong>{upload.name}</strong><span>{formatBytes(upload.sizeBytes)} · {upload.strategy === 'multipart' ? '支持断点续传' : '普通上传'} · {upload.status}</span></div><div className="pending-actions">{upload.strategy === 'multipart' && ['uploading', 'verifying'].includes(upload.status) && <button className="button secondary small" onClick={() => { setResumeId(upload.id); resumeInput.current?.click(); }}>{upload.status === 'verifying' ? '恢复提交' : '选择文件续传'}</button>}<button className="icon-button danger-hover" title="取消上传" onClick={() => abortMutation.mutate(upload.id)}><X size={16} /></button></div></div>)}</div>}
     <section className="panel file-panel">
       <div className="panel-heading"><div><div className="panel-title">{crumbs[crumbs.length - 1].name}<span className="count-chip">{filtered.length}</span></div><div className="panel-subtitle">让每一份文件，都有迹可循</div></div><div className="file-view-controls"><select aria-label="文件排序方式" value={sort} onChange={(event) => setSort(event.target.value as FileSort)}><option value="updated">最近更新</option><option value="name">名称 A–Z</option><option value="size">大小优先</option></select><div className="view-switch" role="group" aria-label="文件视图"><button className={view === 'list' ? 'active' : ''} aria-label="列表视图" aria-pressed={view === 'list'} onClick={() => setView('list')}><List size={17} /></button><button className={view === 'grid' ? 'active' : ''} aria-label="网格视图" aria-pressed={view === 'grid'} onClick={() => setView('grid')}><LayoutGrid size={16} /></button></div><RefreshButton label="刷新文件" compact onRefresh={() => ensureQueriesRefreshed([files.refetch(), uploads.refetch(), folders.refetch()])} /></div></div>
       {files.isLoading ? <LoadingLine /> : files.isError ? <ErrorBanner message={messageOf(files.error)} /> : !filtered.length ? <EmptyState icon={search ? Search : category === 'all' ? Folder : File} title={search ? '没有匹配的文件' : category !== 'all' ? `没有${FILE_CATEGORIES.find((item) => item.id === category)?.label ?? ''}项目` : '为这个空间，添加第一份珍藏'} description={search ? '换个关键词试试，或清空搜索条件。' : category !== 'all' ? '当前目录暂无此类文件，试试其他分类。' : '上传文件，或新建文件夹，开始整理你的云端空间。'} action={!search && category === 'all' ? <button className="button primary small" disabled={uploadBusy} onClick={() => fileInput.current?.click()}><UploadCloud size={15} />上传第一个文件</button> : <button className="button secondary small" onClick={() => { setSearch(''); setCategory('all'); }}>查看全部文件</button>} /> : <FileCollection files={filtered} buckets={buckets.data ?? []} view={view} selectedIds={selectedIds} onSelection={setSelectedIds} onOpen={(file) => file.isFolder ? setCrumbs([...crumbs, { id: file.id, name: file.name }]) : setPreviewFile(file)} renderActions={fileActions} />}
