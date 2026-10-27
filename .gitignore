@@ -3,9 +3,12 @@ dist/
 dist-worker/
 .wrangler/
 .dev.vars
+.dev.vars.*
+!.dev.vars.example
 .env
 .env.*
-!.dev.vars.example
+staging-secrets.json
 *.log
 coverage/
 .DS_Store
+.npm-cache/

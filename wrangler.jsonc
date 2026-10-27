@@ -32,5 +32,48 @@
     "DOWNLOAD_URL_TTL_SECONDS": "300",
     "MAX_UPLOAD_PART_SIZE_BYTES": "33554432",
     "MIN_MULTIPART_SIZE_BYTES": "67108864"
+  },
+  // 独立 staging 环境：与生产 Worker 完全隔离（独立 Worker 名、独立 DO namespace、
+  // 独立测试域名、独立 Secret）。仅用于安全阶段外部验证，不部署生产。
+  "env": {
+    "staging": {
+      "name": "r2-drive-next-staging",
+      // 域名入口：workers.dev（已确认账号子域 yinjiagang1-d4a），完整访问 URL 见下方 APP_ORIGIN。
+      // 如后续改用自定义域名，改为 routes: [{ "pattern": "<staging-domain>", "custom_domain": true }]
+      // 并同步把 APP_ORIGIN 改成该域名，同时设 workers_dev: false。
+      "workers_dev": true,
+      // 关闭版本预览 URL（<version>-<name>.<subdomain>.workers.dev），避免产生公开的版本预览入口。
+      // 正式 staging 地址仍是 workers.dev 的 <name>.<subdomain>：见下方 APP_ORIGIN。
+      "preview_urls": false,
+      // vars 不可继承，须完整重声明。
+      "vars": {
+        "SESSION_TTL_SECONDS": "43200",
+        "UPLOAD_URL_TTL_SECONDS": "900",
+        "DOWNLOAD_URL_TTL_SECONDS": "300",
+        "MAX_UPLOAD_PART_SIZE_BYTES": "33554432",
+        "MIN_MULTIPART_SIZE_BYTES": "67108864",
+        // 关键：staging 模拟生产，验证真实 CF-Connecting-IP 行为；绝不能用 development。
+        "APP_RUNTIME_ENV": "production",
+        // 已确认的 staging 访问 URL（账号 workers.dev 子域 yinjiagang1-d4a）。
+        "APP_ORIGIN": "https://r2-drive-next-staging.yinjiagang1-d4a.workers.dev"
+      },
+      // 必需 Secret：versions upload/deploy 在缺少任一必需 Secret 时失败（fail-fast）。
+      // 首次创建尚不存在的 Worker 用 `deploy --secrets-file <file>` 一次性提供全部必需 Secret；
+      // Worker 创建后，再按需使用版本化上传（versions upload）与发布（versions deploy）流程。
+      "secrets": {
+        "required": ["ENCRYPTION_KEY", "SESSION_SECRET", "SETUP_TOKEN"]
+      },
+      // durable_objects（binding）不可继承，须完整重声明，指向 staging 自身 Worker 的 DO。
+      "durable_objects": {
+        "bindings": [
+          { "name": "CATALOG", "class_name": "DriveCatalog" },
+          { "name": "JOBS", "class_name": "JobCoordinator" }
+        ]
+      },
+      // 迁移与顶层一致（已核对顶层仅有 v1；后续 schema 走运行时 ensureColumn）。
+      "migrations": [
+        { "tag": "v1", "new_sqlite_classes": ["DriveCatalog", "JobCoordinator"] }
+      ]
+    }
   }
 }

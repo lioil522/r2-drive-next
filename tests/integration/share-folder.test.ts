@@ -205,6 +205,44 @@ describe('folder shares', () => {
     expect(downloadsOf(share.id)).toBe(1);
   });
 
+  it('admits a limited-share ticket only once under concurrent non-Range redemption', async () => {
+    const { share, token } = await createShare(folderId, { maxDownloads: 1 });
+    const prepared = await publicRequest(`/shares/${token}/download`, 'POST', { fileId: innerFileId });
+    expect(prepared.status).toBe(200);
+    const { url } = await prepared.json() as { url: string };
+
+    const responses = await Promise.all(Array.from({ length: 12 }, () => worker.fetch(new Request(url), env)));
+    expect(responses.filter((response) => response.status === 200)).toHaveLength(1);
+    expect(responses.filter((response) => response.status === 404)).toHaveLength(11);
+    expect(downloadsOf(share.id)).toBe(1);
+  });
+
+  it('does not inflate the download count when a Range request reuses an admitted ticket', async () => {
+    const { share, token } = await createShare(folderId, { maxDownloads: 1 });
+    const prepared = await publicRequest(`/shares/${token}/download`, 'POST', { fileId: innerFileId });
+    expect(prepared.status).toBe(200);
+    const { url } = await prepared.json() as { url: string };
+
+    // First request admits the ticket and increments the count exactly once.
+    const first = await worker.fetch(new Request(url), env);
+    expect(first.status).toBe(200);
+    expect(downloadsOf(share.id)).toBe(1);
+
+    // Subsequent Range requests for the same session must reuse the ticket without
+    // bumping the download count, and must not be rejected as already-used.
+    const ranges = await Promise.all([
+      worker.fetch(new Request(url, { headers: { range: 'bytes=0-0' } }), env),
+      worker.fetch(new Request(url, { headers: { range: 'bytes=0-1' } }), env),
+      worker.fetch(new Request(url, { headers: { range: 'bytes=1-3' } }), env),
+    ]);
+    for (const response of ranges) expect(response.status).toBe(200);
+    expect(downloadsOf(share.id)).toBe(1);
+
+    // A non-Range replay of the same ticket is still rejected as already consumed.
+    expect((await worker.fetch(new Request(url), env)).status).toBe(404);
+    expect(downloadsOf(share.id)).toBe(1);
+  });
+
   it('invalidates an issued ticket when the shared subtree is trashed', async () => {
     const { share, token } = await createShare(folderId, { maxDownloads: 5 });
     const prepared = await publicRequest(`/shares/${token}/download`, 'POST', { fileId: nestedFileId });

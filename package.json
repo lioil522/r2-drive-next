@@ -44,7 +44,7 @@
     "typescript": "^5.9.0",
     "vite": "^7.1.0",
     "vite-plugin-static-copy": "^4.1.1",
-    "vitest": "^3.2.0",
+    "vitest": "^4.1.12",
     "wrangler": "^4.43.0"
   }
 }

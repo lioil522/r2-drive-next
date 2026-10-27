@@ -1,0 +1,20 @@
+# Cloudflare Static Assets 自定义响应头。
+# 该文件由 Vite 在构建时从 frontend/public 复制到 dist/（assets.directory），
+# 由 Cloudflare 在静态资源响应上应用，独立于 Worker 的 withSecurityHeaders（仅作用于 /api/*）。
+#
+# 策略依据（frontend/src 实际资源需求，勿盲目照抄 API 的 CSP）：
+# - script-src 'self'：所有脚本同源（/theme.js、/assets/index-*.js），PDF.js Worker 为 /assets/pdf.worker.min-*.mjs（模块 Worker）。
+#   无内联脚本，故不含 'unsafe-inline' / 'unsafe-eval'。
+# - worker-src 'self'：PDF.js 通过 ?url 引入的同源 .mjs 模块 Worker。
+# - style-src 'self' 'unsafe-inline'：Vite CSS 经 <link>（self）；React 组件使用元素内联 style 属性（style-src-attr 回退到 style-src）。
+# - img-src：R2 预签名直连图片 + DOCX 内嵌 data:image/...;base64 + 可能的 blob。
+# - media-src：R2 预签名直连音视频。
+# - connect-src：/api/* 同源 fetch + R2 预签名字节拉取（PDF/DOCX/文本预览）。
+# - font-src：Vite 字体 + PDF.js standard_fonts(.ttf) + data 字体。
+# - frame-src 'self'：DOCX 预览 iframe 用 srcDoc（自带内嵌 CSP），无外部 frame URL。
+/*
+  Content-Security-Policy: default-src 'self'; base-uri 'self'; object-src 'none'; frame-ancestors 'none'; form-action 'self'; script-src 'self'; worker-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://*.r2.cloudflarestorage.com; media-src 'self' blob: https://*.r2.cloudflarestorage.com; connect-src 'self' https://*.r2.cloudflarestorage.com; font-src 'self' data:; frame-src 'self';
+  X-Content-Type-Options: nosniff
+  Referrer-Policy: no-referrer
+  X-Frame-Options: DENY
+  Permissions-Policy: camera=(), microphone=(), geolocation=()

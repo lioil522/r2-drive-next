@@ -5,7 +5,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import worker from '../../worker/index';
 import type { Env } from '../../worker/types';
-import { base64UrlEncode, hashPassword, signSession, verifyPassword, verifySession } from '../../worker/crypto';
+import { base64UrlEncode, hashPassword, sha256Hex, signSession, verifyPassword, verifySession } from '../../worker/crypto';
 import { createSqliteCatalog } from '../helpers/catalog';
 import { enforceWorkersPbkdf2Limit } from '../helpers/web-crypto';
 
@@ -119,6 +119,71 @@ describe('administrator credential updates through the Worker API', () => {
     expect((await request('/auth/me', { cookie })).status).toBe(200);
   });
 
+  it('atomically caps concurrent failed login attempts before password verification', async () => {
+    // All requests use the same client address and start together. Admission is reserved
+    // atomically in the Catalog before PBKDF2, so only eight requests can verify at once.
+    const responses = await Promise.all(Array.from({ length: 16 }, () => login('admin', 'wrong-password')));
+    const statuses = responses.map((response) => response.status);
+    expect(statuses.filter((status) => status === 401)).toHaveLength(8);
+    expect(statuses.filter((status) => status === 429)).toHaveLength(8);
+    expect((await login('admin', 'wrong-password')).status).toBe(429);
+    const row = db.prepare('SELECT failures,in_flight,blocked_until FROM auth_attempts').get() as { failures: number; in_flight: number; blocked_until: number };
+    expect(row.failures).toBe(8);
+    expect(row.in_flight).toBe(0);
+    expect(row.blocked_until).toBeGreaterThan(Date.now());
+  });
+
+  it('reserves and releases slots for successful logins without leaking in_flight', async () => {
+    // Eight concurrent correct-password logins each reserve a slot, verify, then release
+    // it via /auth/rate/success. The failures counter must reset and in_flight must return to 0.
+    const responses = await Promise.all(Array.from({ length: 8 }, () => login('admin', oldPassword)));
+    expect(responses.map((response) => response.status)).toEqual(Array(8).fill(200));
+    const row = db.prepare('SELECT failures,in_flight,blocked_until FROM auth_attempts').get() as { failures: number; in_flight: number; blocked_until: number } | undefined;
+    expect(row).toBeUndefined();
+    // A subsequent login still works and is not throttled by the burst.
+    expect((await login('admin', oldPassword)).status).toBe(200);
+  });
+
+  it('releases the reserved slot when password verification throws unexpectedly', async () => {
+    // Simulate a failure after the slot is reserved but before verification completes:
+    // the /auth/record lookup throws, so the Worker's finally block must release the slot.
+    const originalFetch = (env.CATALOG as { get: (id: unknown) => { fetch: (r: Request) => Promise<Response> } }).get('catalog').fetch;
+    let failed = false;
+    (env.CATALOG as { get: (id: unknown) => { fetch: (r: Request) => Promise<Response> } }).get = () => ({
+      fetch: async (request: Request) => {
+        if (request.url.includes('/auth/record') && !failed) {
+          failed = true;
+          throw new Error('catalog lookup failure');
+        }
+        return originalFetch(request);
+      },
+    });
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const response = await login('admin', 'wrong-password');
+    expect(response.status).toBe(500);
+    const row = db.prepare('SELECT failures,in_flight FROM auth_attempts').get() as { failures: number; in_flight: number };
+    // The reservation was released and no failure was recorded because verification never ran.
+    expect(row.in_flight).toBe(0);
+    expect(row.failures).toBe(0);
+    // Restore the catalog and confirm the client is not permanently locked out.
+    (env.CATALOG as { get: (id: unknown) => { fetch: (r: Request) => Promise<Response> } }).get = () => ({ fetch: originalFetch });
+    expect((await login('admin', oldPassword)).status).toBe(200);
+  });
+
+  it('does not clear an active lockout just because the original failure window expired', async () => {
+    const clientKey = await sha256Hex('192.0.2.1');
+    const blockedUntil = Date.now() + 5 * 60_000;
+    db.prepare('INSERT INTO auth_attempts(client_key,failures,window_start,blocked_until,in_flight) VALUES(?,?,?,?,?)')
+      .run(clientKey, 8, Date.now() - 16 * 60_000, blockedUntil, 0);
+
+    const response = await login('admin', 'wrong-password');
+    expect(response.status).toBe(429);
+    const row = db.prepare('SELECT failures,blocked_until,in_flight FROM auth_attempts WHERE client_key=?').get(clientKey) as { failures: number; blocked_until: number; in_flight: number };
+    expect(row.failures).toBe(8);
+    expect(row.blocked_until).toBe(blockedUntil);
+    expect(row.in_flight).toBe(0);
+  });
+
   it('rate limits repeated incorrect current passwords', async () => {
     const cookie = cookieOf(await login());
     for (let attempt = 0; attempt < 8; attempt++) {
@@ -192,5 +257,106 @@ describe('administrator credential updates through the Worker API', () => {
     const response = await request('/setup', { method: 'POST', body });
     expect(response.status).toBe(201);
     expect((await request('/auth/me', { cookie: cookieOf(response) })).status).toBe(200);
+  });
+});
+
+describe('trusted client IP resolution for login rate limiting', () => {
+  // These requests build the Request directly so we can omit or set the IP headers precisely,
+  // rather than relying on the shared `request` helper which always injects `cf-connecting-ip`.
+  const attempt = (ipHeaders: Record<string, string>, password = 'wrong-password') => worker.fetch(new Request(origin + '/api/auth/login', {
+    method: 'POST',
+    headers: { origin, 'content-type': 'application/json', ...ipHeaders },
+    body: JSON.stringify({ username: 'admin', password }),
+  }), env);
+
+  const clientKeyOf = () => db.prepare('SELECT client_key FROM auth_attempts').get() as { client_key: string } | undefined;
+  const clearAttempts = () => db.exec('DELETE FROM auth_attempts');
+  const failuresOf = () => (db.prepare('SELECT failures FROM auth_attempts').get() as { failures: number } | undefined)?.failures;
+
+  // By default env.APP_RUNTIME_ENV is unset, which is treated as production (fail-closed).
+  it('prefers a valid CF-Connecting-IP and ignores a client-supplied X-Forwarded-For', async () => {
+    await attempt({ 'cf-connecting-ip': '203.0.113.7', 'x-forwarded-for': '6.6.6.6' });
+    expect(clientKeyOf()?.client_key).toBe(await sha256Hex('203.0.113.7'));
+  });
+
+  it('rejects a missing CF-Connecting-IP with a single X-Forwarded-For before password verification', async () => {
+    clearAttempts();
+    const response = await attempt({ 'x-forwarded-for': '198.51.100.9' });
+    expect(response.status).toBe(503);
+    expect(await response.json()).toMatchObject({ code: 'TRUSTED_CLIENT_IP_UNAVAILABLE' });
+    // No rate-limit row was written, so the expensive PBKDF2 path never ran.
+    expect(clientKeyOf()).toBeUndefined();
+  });
+
+  it('rejects a missing CF-Connecting-IP with a multi-value X-Forwarded-For', async () => {
+    clearAttempts();
+    const response = await attempt({ 'x-forwarded-for': '198.51.100.9, 10.0.0.1, 203.0.113.5' });
+    expect(response.status).toBe(503);
+    expect(clientKeyOf()).toBeUndefined();
+  });
+
+  it('rejects a request missing both IP headers', async () => {
+    clearAttempts();
+    const response = await attempt({});
+    expect(response.status).toBe(503);
+    expect(clientKeyOf()).toBeUndefined();
+  });
+
+  it('rejects a malformed CF-Connecting-IP instead of trusting it', async () => {
+    clearAttempts();
+    for (const invalid of ['not-an-ip', '999.999.999.999', '1.2.3', '1.2.3.4:443', '[::1]']) {
+      const response = await attempt({ 'cf-connecting-ip': invalid });
+      expect(response.status).toBe(503);
+    }
+    expect(clientKeyOf()).toBeUndefined();
+  });
+
+  it('does not permit forging X-Forwarded-For to obtain a fresh rate-limit identity', async () => {
+    // Previously each forged value produced a distinct key and bypassed the ceiling. Now every
+    // request without a valid CF-Connecting-IP fails closed, so no identity is ever created.
+    clearAttempts();
+    for (const forged of ['198.51.100.9', '198.51.100.10', '198.51.100.11', '198.51.100.12']) {
+      const response = await attempt({ 'x-forwarded-for': forged });
+      expect(response.status).toBe(503);
+    }
+    expect(db.prepare('SELECT COUNT(*) AS n FROM auth_attempts').get()).toEqual({ n: 0 });
+  });
+
+  it('falls back to X-Forwarded-For only in the explicit development environment', async () => {
+    env.APP_RUNTIME_ENV = 'development';
+    try {
+      clearAttempts();
+      await attempt({ 'x-forwarded-for': '198.51.100.9' });
+      expect(clientKeyOf()?.client_key).toBe(await sha256Hex('198.51.100.9'));
+    } finally {
+      delete env.APP_RUNTIME_ENV;
+    }
+  });
+
+  it('treats an unknown APP_RUNTIME_ENV value as production (fail-closed)', async () => {
+    env.APP_RUNTIME_ENV = 'staging';
+    try {
+      clearAttempts();
+      const response = await attempt({ 'x-forwarded-for': '198.51.100.9' });
+      expect(response.status).toBe(503);
+      expect(clientKeyOf()).toBeUndefined();
+    } finally {
+      delete env.APP_RUNTIME_ENV;
+    }
+  });
+
+  it('applies the same fail-closed rule to the credential-change route', async () => {
+    const cookie = cookieOf(await login());
+    clearAttempts();
+    // Build directly to omit cf-connecting-ip, which the shared request helper injects by default.
+    const direct = await worker.fetch(new Request(origin + '/api/auth/credentials', {
+      method: 'PATCH',
+      headers: { origin, 'content-type': 'application/json', cookie, 'x-forwarded-for': '198.51.100.9' },
+      body: JSON.stringify({ currentPassword: oldPassword, newPassword }),
+    }), env);
+    expect(direct.status).toBe(503);
+    expect(await direct.json()).toMatchObject({ code: 'TRUSTED_CLIENT_IP_UNAVAILABLE' });
+    // No rate-limit row was written for this route either.
+    expect(clientKeyOf()).toBeUndefined();
   });
 });

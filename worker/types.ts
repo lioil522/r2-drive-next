@@ -8,6 +8,10 @@ export interface Env {
   SESSION_SECRET: string;
   SETUP_TOKEN: string;
   APP_ORIGIN?: string;
+  // 'development' | 'production'. Only an explicit 'development' value relaxes the
+  // trusted-client-IP requirement for local Wrangler dev. Missing or any other value is
+  // treated as production (fail-closed).
+  APP_RUNTIME_ENV?: string;
   SESSION_TTL_SECONDS?: string;
   UPLOAD_URL_TTL_SECONDS?: string;
   DOWNLOAD_URL_TTL_SECONDS?: string;

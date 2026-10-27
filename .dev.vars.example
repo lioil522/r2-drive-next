@@ -4,3 +4,9 @@ SESSION_SECRET="REPLACE_WITH_AT_LEAST_32_RANDOM_CHARACTERS"
 SETUP_TOKEN="REPLACE_WITH_A_LONG_RANDOM_ONE_TIME_SETUP_TOKEN"
 # Optional; when set, state-changing requests must match this origin.
 APP_ORIGIN="http://127.0.0.1:5173"
+# Local development environment flag. 'development' relaxes the trusted-client-IP requirement so
+# that Wrangler dev (which has no Cloudflare edge to inject CF-Connecting-IP) can still log in.
+# Production must set this to 'production' (or leave it unset) in the Worker Variables so that a
+# missing/invalid CF-Connecting-IP fails closed. Any value other than 'development' is treated as
+# production.
+APP_RUNTIME_ENV="development"

@@ -9,6 +9,7 @@ import type { S3Client } from '@aws-sdk/client-s3';
 import { DriveCatalog } from './durable-objects/drive-catalog';
 import { JobCoordinator } from './durable-objects/job-coordinator';
 import { decryptJson, encryptJson, hashPassword, hashShareToken, randomId, randomToken, sha256Hex, signSession, verifyPassword, verifySession, constantTimeStringEqual } from './crypto';
+import { isIpLiteral } from './ip';
 import { abortMultipart, clientForAccount, completeMultipart, createRemoteBucket, decryptCredentials, ensureBucketCors, headObject, listUploadedParts, presignGet, presignPut, signUploadPart, validateBucket, validateR2Credentials } from './services/r2';
 import { assertSafeOrigin, contentDispositionFilename, HttpError, json, parseCookie, readJson, requireInt, requireString, requireUuid } from './http';
 import { planMigration, planUpload, R2_LIMITS } from './domain/storage-policy';
@@ -149,6 +150,37 @@ function validateRuntimeSecrets(env: Env): void {
     throw new HttpError(503, 'ENCRYPTION_KEY must be a Base64-encoded 32-byte value.', 'INVALID_CONFIGURATION');
   }
 }
+
+// Whether the Worker is explicitly running as the local development environment. Only an explicit
+// 'development' binding relaxes the trusted-client-IP requirement; a missing or unknown value is
+// treated as production so the environment cannot silently degrade to an insecure mode.
+function isDevelopmentEnv(env: Env): boolean {
+  return env.APP_RUNTIME_ENV === 'development';
+}
+
+// Extract the trusted client identity from the edge request. Returns null when no valid
+// CF-Connecting-IP is present. This is the single source of truth for rate-limit client identity
+// shared by both login and credential-change routes. The header is only accepted when it is a
+// well-formed IPv4 or IPv6 literal (see ./ip.ts); a malformed value never becomes an identity.
+function resolveTrustedClientIp(request: Request): string | null {
+  const raw = request.headers.get('cf-connecting-ip');
+  const candidate = raw?.trim();
+  return candidate && isIpLiteral(candidate) ? candidate : null;
+}
+
+// Resolve the rate-limit client key. In production (or any environment that is not explicitly
+// 'development') a missing/invalid CF-Connecting-IP fails closed BEFORE any expensive password
+// verification, rather than falling back to a client-controllable header. Only the local
+// development environment (which has no Cloudflare edge to inject the header) may fall back.
+async function resolveClientKey(request: Request, env: Env): Promise<string> {
+  const trusted = resolveTrustedClientIp(request);
+  if (trusted) return sha256Hex(trusted);
+  if (!isDevelopmentEnv(env)) {
+    throw new HttpError(503, 'Could not determine a trusted client IP. This deployment must be reachable through Cloudflare so CF-Connecting-IP is present.', 'TRUSTED_CLIENT_IP_UNAVAILABLE');
+  }
+  const fallback = request.headers.get('x-forwarded-for')?.split(',')[0]?.trim() || 'unknown';
+  return sha256Hex(fallback);
+}
 function cookieHeader(token: string, request: Request, maxAge: number): string {
   const secure = new URL(request.url).protocol === 'https:';
   return `${SESSION_COOKIE}=${token}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${maxAge}${secure ? '; Secure' : ''}`;
@@ -267,17 +299,28 @@ async function handleApi(request: Request, env: Env): Promise<Response> {
     const input = await readJson<{ username: string; password: string }>(request);
     const username = requireString(input.username, 'username', 1, 64);
     const password = requireString(input.password, 'password', 1, 256);
-    const ip = request.headers.get('cf-connecting-ip') ?? request.headers.get('x-forwarded-for')?.split(',')[0]?.trim() ?? 'unknown';
-    const clientKey = await sha256Hex(ip);
-    const rate = await internalJson<{ allowed: boolean; retryAfterSeconds: number }>(env, '/auth/rate/check', { method: 'POST', body: JSON.stringify({ clientKey }) });
+    const clientKey = await resolveClientKey(request, env);
+    // Atomically reserve one of the eight verification slots before expensive PBKDF2 work.
+    // Without a reservation, concurrent requests can all pass /check before any failure is recorded.
+    const rate = await internalJson<{ allowed: boolean; retryAfterSeconds: number }>(env, '/auth/rate/reserve', { method: 'POST', body: JSON.stringify({ clientKey }) });
     if (!rate.allowed) throw new HttpError(429, `Too many failed login attempts. Try again in ${rate.retryAfterSeconds} seconds.`, 'LOGIN_RATE_LIMITED');
-    const record = await internalJson<AdminRecord>(env, '/auth/record');
-    const valid = Boolean(record.username && record.salt && record.passwordHash && record.username === username && await verifyPassword(password, record.salt!, record.passwordHash!));
-    if (!valid) {
-      await internalJson(env, '/auth/rate/failure', { method: 'POST', body: JSON.stringify({ clientKey }) });
-      throw new HttpError(401, 'Username or password is incorrect.', 'INVALID_CREDENTIALS');
+    let reservationActive = true;
+    let record: AdminRecord;
+    let valid: boolean;
+    try {
+      record = await internalJson<AdminRecord>(env, '/auth/record');
+      valid = Boolean(record.username && record.salt && record.passwordHash && record.username === username && await verifyPassword(password, record.salt!, record.passwordHash!));
+      if (!valid) {
+        await internalJson(env, '/auth/rate/failure', { method: 'POST', body: JSON.stringify({ clientKey, reserved: true }) });
+        reservationActive = false;
+        throw new HttpError(401, 'Username or password is incorrect.', 'INVALID_CREDENTIALS');
+      }
+      await internalJson(env, '/auth/rate/success', { method: 'POST', body: JSON.stringify({ clientKey, reserved: true }) });
+      reservationActive = false;
+    } finally {
+      // Do not leak a pending slot if catalog lookup or password verification throws unexpectedly.
+      if (reservationActive) await internalJson(env, '/auth/rate/release', { method: 'POST', body: JSON.stringify({ clientKey }) }).catch(() => undefined);
     }
-    await internalJson(env, '/auth/rate/success', { method: 'POST', body: JSON.stringify({ clientKey }) });
     const ttl = integerEnv(env.SESSION_TTL_SECONDS, 12 * 60 * 60);
     const token = await signSession(username, env.SESSION_SECRET, ttl, record.sessionVersion);
     await audit(env, 'auth.login', username);
@@ -384,8 +427,7 @@ async function handleApi(request: Request, env: Env): Promise<Response> {
     const currentPassword = requireString(input.currentPassword, 'currentPassword', 1, 256);
     const newPassword = input.newPassword === undefined || input.newPassword === '' ? null : requireString(input.newPassword, 'newPassword', 12, 256);
     if (nextUsername === username && !newPassword) throw new HttpError(400, '请修改用户名或填写新密码。', 'NO_CHANGES');
-    const ip = request.headers.get('cf-connecting-ip') ?? request.headers.get('x-forwarded-for')?.split(',')[0]?.trim() ?? 'unknown';
-    const clientKey = await sha256Hex(ip);
+    const clientKey = await resolveClientKey(request, env);
     const rate = await internalJson<{ allowed: boolean; retryAfterSeconds: number }>(env, '/auth/rate/check', { method: 'POST', body: JSON.stringify({ clientKey }) });
     if (!rate.allowed) throw new HttpError(429, `密码验证失败次数过多，请在 ${rate.retryAfterSeconds} 秒后重试。`, 'LOGIN_RATE_LIMITED');
     const record = await internalJson<AdminRecord>(env, '/auth/record');

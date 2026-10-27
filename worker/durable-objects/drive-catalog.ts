@@ -110,7 +110,7 @@ const SCHEMA = [
     status TEXT NOT NULL, size_bytes INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, completed_at INTEGER, error TEXT
   )`,
   `CREATE INDEX IF NOT EXISTS idx_transfer_events_created ON transfer_events(created_at DESC)`,
-  `CREATE TABLE IF NOT EXISTS auth_attempts (client_key TEXT PRIMARY KEY, failures INTEGER NOT NULL, window_start INTEGER NOT NULL, blocked_until INTEGER NOT NULL DEFAULT 0)`,
+  `CREATE TABLE IF NOT EXISTS auth_attempts (client_key TEXT PRIMARY KEY, failures INTEGER NOT NULL, window_start INTEGER NOT NULL, blocked_until INTEGER NOT NULL DEFAULT 0, in_flight INTEGER NOT NULL DEFAULT 0)`,
   `CREATE TABLE IF NOT EXISTS migration_cleanup (
     cleanup_id TEXT PRIMARY KEY, file_id TEXT NOT NULL, source_bucket_id TEXT NOT NULL, size_bytes INTEGER NOT NULL, completed_at INTEGER NOT NULL
   )`,
@@ -157,6 +157,7 @@ export class DriveCatalog {
     this.ensureColumn('share_tickets', 'file_id', 'TEXT');
     this.ensureColumn('accounts', 'analytics_token_ciphertext', 'TEXT');
     this.ensureColumn('accounts', 'usage_cycle_day', 'INTEGER NOT NULL DEFAULT 1');
+    this.ensureColumn('auth_attempts', 'in_flight', 'INTEGER NOT NULL DEFAULT 0');
     this.ensureDefaultFolders();
   }
 
@@ -196,8 +197,10 @@ export class DriveCatalog {
       if (path === '/auth/record' && request.method === 'GET') return json({ username: this.setting('admin_username'), salt: this.setting('admin_salt'), passwordHash: this.setting('admin_hash'), sessionVersion: this.sessionVersion() });
       if (path === '/auth/credentials' && request.method === 'PATCH') return this.updateCredentials(await readJson<CredentialsInput>(request));
       if (path === '/auth/rate/check' && request.method === 'POST') return this.checkLoginRate(await readJson<{ clientKey: string }>(request));
-      if (path === '/auth/rate/failure' && request.method === 'POST') return this.recordLoginFailure(await readJson<{ clientKey: string }>(request));
-      if (path === '/auth/rate/success' && request.method === 'POST') return this.resetLoginRate(await readJson<{ clientKey: string }>(request));
+      if (path === '/auth/rate/reserve' && request.method === 'POST') return this.reserveLoginAttempt(await readJson<{ clientKey: string }>(request));
+      if (path === '/auth/rate/failure' && request.method === 'POST') return this.recordLoginFailure(await readJson<{ clientKey: string; reserved?: boolean }>(request));
+      if (path === '/auth/rate/success' && request.method === 'POST') return this.resetLoginRate(await readJson<{ clientKey: string; reserved?: boolean }>(request));
+      if (path === '/auth/rate/release' && request.method === 'POST') return this.releaseLoginAttempt(await readJson<{ clientKey: string }>(request));
       if (path === '/accounts' && request.method === 'GET') return this.listAccounts();
       if (path === '/accounts' && request.method === 'POST') return this.createAccount(await readJson<AccountInput>(request));
       const usageAccountMatch = /^\/accounts\/([^/]+)\/usage$/.exec(path);
@@ -330,33 +333,95 @@ export class DriveCatalog {
   }
 
   private checkLoginRate(input: { clientKey: string }): Response {
-    const row = one(this.sql.exec<{ failures: number; window_start: number; blocked_until: number }>('SELECT failures,window_start,blocked_until FROM auth_attempts WHERE client_key=?', input.clientKey));
+    const row = one(this.sql.exec<{ failures: number; window_start: number; blocked_until: number; in_flight: number }>(
+      'SELECT failures,window_start,blocked_until,in_flight FROM auth_attempts WHERE client_key=?', input.clientKey,
+    ));
     if (!row) return json({ allowed: true, retryAfterSeconds: 0 });
     const now = Date.now();
+    // An active lockout always wins over the sliding failure-window expiry.
     if (Number(row.blocked_until) > now) return json({ allowed: false, retryAfterSeconds: Math.ceil((Number(row.blocked_until) - now) / 1000) });
-    if (now - Number(row.window_start) > 15 * 60_000) {
-      this.sql.exec('DELETE FROM auth_attempts WHERE client_key=?', input.clientKey);
+    if (now - Number(row.window_start) > 15 * 60_000 && Number(row.in_flight ?? 0) === 0) {
       return json({ allowed: true, retryAfterSeconds: 0 });
+    }
+    // Pending password verifications count toward the same ceiling. This is a read-only
+    // check used by credential changes; login uses reserveLoginAttempt for atomic admission.
+    if (Number(row.failures) + Number(row.in_flight ?? 0) >= 8) {
+      return json({ allowed: false, retryAfterSeconds: Math.max(1, Math.ceil((Number(row.window_start) + 15 * 60_000 - now) / 1000)) });
     }
     return json({ allowed: true, retryAfterSeconds: 0 });
   }
 
-  private recordLoginFailure(input: { clientKey: string }): Response {
+  private reserveLoginAttempt(input: { clientKey: string }): Response {
+    let result = { allowed: false, retryAfterSeconds: 1 };
     const now = Date.now();
     this.ctx.storage.transactionSync(() => {
-      const row = one(this.sql.exec<{ failures: number; window_start: number }>('SELECT failures,window_start FROM auth_attempts WHERE client_key=?', input.clientKey));
-      if (!row || now - Number(row.window_start) > 15 * 60_000) {
-        this.sql.exec('INSERT INTO auth_attempts(client_key,failures,window_start,blocked_until) VALUES(?,1,?,0) ON CONFLICT(client_key) DO UPDATE SET failures=1,window_start=excluded.window_start,blocked_until=0', input.clientKey, now);
-      } else {
-        const failures = Number(row.failures) + 1;
-        this.sql.exec('UPDATE auth_attempts SET failures=?,blocked_until=? WHERE client_key=?', failures, failures >= 8 ? now + 15 * 60_000 : 0, input.clientKey);
+      let row = one(this.sql.exec<{ failures: number; window_start: number; blocked_until: number; in_flight: number }>(
+        'SELECT failures,window_start,blocked_until,in_flight FROM auth_attempts WHERE client_key=?', input.clientKey,
+      ));
+      // Never expire a row before checking its explicit lockout; the lockout can outlive
+      // the original failure window when the threshold is reached near the window end.
+      if (row && Number(row.blocked_until) > now) {
+        result = { allowed: false, retryAfterSeconds: Math.ceil((Number(row.blocked_until) - now) / 1000) };
+        return;
       }
+      if (!row || (now - Number(row.window_start) > 15 * 60_000 && Number(row.in_flight ?? 0) === 0)) {
+        this.sql.exec(
+          'INSERT INTO auth_attempts(client_key,failures,window_start,blocked_until,in_flight) VALUES(?,0,?,0,0) ON CONFLICT(client_key) DO UPDATE SET failures=0,window_start=excluded.window_start,blocked_until=0,in_flight=0',
+          input.clientKey, now,
+        );
+        row = { failures: 0, window_start: now, blocked_until: 0, in_flight: 0 };
+      }
+      if (Number(row.failures) + Number(row.in_flight ?? 0) >= 8) {
+        const blockedUntil = now + 15 * 60_000;
+        this.sql.exec('UPDATE auth_attempts SET blocked_until=? WHERE client_key=?', blockedUntil, input.clientKey);
+        result = { allowed: false, retryAfterSeconds: 15 * 60 };
+        return;
+      }
+      this.sql.exec('UPDATE auth_attempts SET in_flight=in_flight+1 WHERE client_key=?', input.clientKey);
+      result = { allowed: true, retryAfterSeconds: 0 };
+    });
+    return json(result);
+  }
+
+  private recordLoginFailure(input: { clientKey: string; reserved?: boolean }): Response {
+    const now = Date.now();
+    this.ctx.storage.transactionSync(() => {
+      const row = one(this.sql.exec<{ failures: number; window_start: number; in_flight: number }>(
+        'SELECT failures,window_start,in_flight FROM auth_attempts WHERE client_key=?', input.clientKey,
+      ));
+      const isActiveWindow = row && now - Number(row.window_start) <= 15 * 60_000;
+      const failures = isActiveWindow ? Number(row.failures) + 1 : 1;
+      const inFlight = input.reserved ? Math.max(0, Number(row?.in_flight ?? 0) - 1) : Number(row?.in_flight ?? 0);
+      const windowStart = isActiveWindow ? Number(row!.window_start) : now;
+      const blockedUntil = failures >= 8 ? now + 15 * 60_000 : 0;
+      this.sql.exec(
+        'INSERT INTO auth_attempts(client_key,failures,window_start,blocked_until,in_flight) VALUES(?,?,?,?,?) ON CONFLICT(client_key) DO UPDATE SET failures=excluded.failures,window_start=excluded.window_start,blocked_until=MAX(auth_attempts.blocked_until,excluded.blocked_until),in_flight=excluded.in_flight',
+        input.clientKey, failures, windowStart, blockedUntil, inFlight,
+      );
     });
     return this.checkLoginRate(input);
   }
 
-  private resetLoginRate(input: { clientKey: string }): Response {
-    this.sql.exec('DELETE FROM auth_attempts WHERE client_key=?', input.clientKey);
+  private resetLoginRate(input: { clientKey: string; reserved?: boolean }): Response {
+    const now = Date.now();
+    this.ctx.storage.transactionSync(() => {
+      const row = one(this.sql.exec<{ in_flight: number }>('SELECT in_flight FROM auth_attempts WHERE client_key=?', input.clientKey));
+      if (!row) return;
+      const inFlight = input.reserved ? Math.max(0, Number(row.in_flight ?? 0) - 1) : Number(row.in_flight ?? 0);
+      if (inFlight === 0) {
+        this.sql.exec('DELETE FROM auth_attempts WHERE client_key=?', input.clientKey);
+        return;
+      }
+      // Keep other concurrently verifying logins reserved while resetting prior failures.
+      this.sql.exec('UPDATE auth_attempts SET failures=0,window_start=?,blocked_until=0,in_flight=? WHERE client_key=?', now, inFlight, input.clientKey);
+    });
+    return json({ ok: true });
+  }
+
+  private releaseLoginAttempt(input: { clientKey: string }): Response {
+    this.ctx.storage.transactionSync(() => {
+      this.sql.exec('UPDATE auth_attempts SET in_flight=MAX(0,in_flight-1) WHERE client_key=?', input.clientKey);
+    });
     return json({ ok: true });
   }
 
