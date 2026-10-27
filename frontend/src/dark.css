@@ -54,6 +54,11 @@
 :root[data-theme='dark'] .icon-button.theme-toggle { color: var(--accent); background: var(--panel-2); border-color: var(--border); }
 :root[data-theme='dark'] .icon-button.theme-toggle:hover { background: var(--panel-3); border-color: var(--border-strong); }
 :root[data-theme='dark'] :is(.stack-form input, .stack-form select, .field-label select, .public-password input, .create-bucket-form input, .attach-form input, .attach-form select, .preview-toolbar select) { color: var(--text); background: var(--bg); border-color: var(--border-strong); }
+:root[data-theme='dark'] .upload-allocation-control select { color: var(--text); background: var(--panel-2); border-color: var(--border-strong); }
+:root[data-theme='dark'] .upload-allocation-control select option { color: var(--text); background: var(--panel-2); }
+:root[data-theme='dark'] .upload-allocation-control { color: var(--muted); }
+:root[data-theme='dark'] .browse-bucket-control select { color: var(--text); background: var(--panel-2); border-color: var(--border-strong); }
+:root[data-theme='dark'] .browse-bucket-control select option { color: var(--text); background: var(--panel-2); }
 :root[data-theme='dark'] input::placeholder { color: var(--subtle); }
 :root[data-theme='dark'] :is(.search-box:focus-within, .stack-form input:focus, .stack-form select:focus, .field-label select:focus, .public-password input:focus, .create-bucket-form input:focus, .attach-form input:focus, .attach-form select:focus) { border-color: var(--accent); box-shadow: 0 0 0 3px #87cfa825; }
 :root[data-theme='dark'] .view-switch button.active { color: var(--accent); background: var(--panel-3); }

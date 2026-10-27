@@ -3,13 +3,15 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import worker from '../../worker/index';
 import type { Env } from '../../worker/types';
 import { decryptJson, signSession } from '../../worker/crypto';
-import { validateR2Credentials } from '../../worker/services/r2';
+import { validateBucket, validateR2Credentials } from '../../worker/services/r2';
 import { getR2UsagePeriod } from '../../worker/services/r2-usage';
 import { createSqliteCatalog } from '../helpers/catalog';
 
 vi.mock('../../worker/services/r2', async (importOriginal) => ({
   ...await importOriginal<typeof import('../../worker/services/r2')>(),
   validateR2Credentials: vi.fn(),
+  validateBucket: vi.fn(),
+  clientForAccount: vi.fn(async () => ({})),
 }));
 
 const origin = 'https://drive.test';
@@ -38,6 +40,7 @@ beforeEach(async () => {
   }));
   cookie = `r2drive_session=${await signSession('admin', env.SESSION_SECRET, 300, 0)}`;
   vi.mocked(validateR2Credentials).mockReset().mockResolvedValue({ buckets: providerBuckets });
+  vi.mocked(validateBucket).mockReset().mockResolvedValue(undefined);
   analyticsFetch.mockReset().mockImplementation(async () => Response.json({ data: { viewer: { accounts: [{
     r2OperationsAdaptiveGroups: [
       { sum: { requests: 12 }, dimensions: { actionType: 'PutObject' } },
@@ -58,6 +61,19 @@ function request(path: string, body?: unknown) {
 const connect = (extra: Record<string, unknown> = {}) => request('/accounts', { ...credentials, ...extra });
 
 describe('connecting an R2 account with optional usage protection', () => {
+  it('marks a mounted bucket missing when Cloudflare confirms it was deleted', async () => {
+    const connected = await (await connect()).json() as { account: { id: string } };
+    const bucketId = '22222222-2222-4222-8222-222222222222';
+    db.prepare('INSERT INTO buckets(id,account_id,name,quota_bytes,created_at,scan_status) VALUES(?,?,?,?,?,?)')
+      .run(bucketId, connected.account.id, 'deleted-bucket', 1000, 1, 'ready');
+    vi.mocked(validateBucket).mockRejectedValueOnce(Object.assign(new Error('The specified bucket does not exist.'), { name: 'NoSuchBucket', $metadata: { httpStatusCode: 404 } }));
+
+    const response = await request(`/accounts/${connected.account.id}/buckets/verify`, {});
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ checked: 1, missing: [{ id: bucketId, name: 'deleted-bucket' }], errors: [] });
+    expect(db.prepare('SELECT scan_status FROM buckets WHERE id=?').get(bucketId)).toEqual({ scan_status: 'missing' });
+  });
+
   it('preserves the original connection flow without an Analytics token', async () => {
     const response = await connect();
     expect(response.status).toBe(201);

@@ -165,6 +165,15 @@ export class JobCoordinator {
         this.updateQueue(updated.id, { status: 'retryable', attempt: updated.attempt, error: message, nextRunAt });
         await this.syncCatalog(updated.id, { status: 'retryable', progress: updated.progress, total: updated.total, attempt: updated.attempt, error: message });
       } else {
+        if (updated.type === 'scan_bucket') {
+          const attempt = updated.attempt + 1;
+          const status = attempt >= MAX_ATTEMPTS ? 'failed' : 'retryable';
+          this.updateQueue(updated.id, { status, attempt, error: message, nextRunAt: status === 'failed' ? Number.MAX_SAFE_INTEGER : Date.now() + Math.min(60_000, 1000 * 2 ** Math.min(attempt, 6)) });
+          await this.syncCatalog(updated.id, { status, progress: updated.progress, total: updated.total, attempt, error: message });
+          if (status === 'failed') await this.cancelBeforeCommit({ ...updated, status, error: message });
+          await this.scheduleNext();
+          return;
+        }
         const payload = this.parsePayload(updated.payload);
         const attempt = updated.attempt + 1;
         const committed = payload.stage === 'cleaning' || updated.status === 'cleanup_pending';
@@ -307,11 +316,24 @@ export class JobCoordinator {
   private async runScanJob(record: JobRecord): Promise<void> {
     const payload = this.parseScanPayload(record.payload);
     const bucket = await this.catalogJson<BucketRow>(`/buckets/${payload.bucketId}`);
-    const start = await this.catalogFetch(`/buckets/${bucket.id}/scan-start`, { method: 'POST', body: '{}' });
+    const start = await this.catalogFetch(`/buckets/${bucket.id}/scan-start`, { method: 'POST', body: JSON.stringify({ scanId: record.id }) });
     if (!start.ok) throw new Error(`Could not start bucket scan: ${await start.text()}`);
     const account = await this.catalogJson<AccountRow>(`/accounts/${bucket.account_id}`);
     const client = await this.clientFor(account);
-    const page = await listBucketPage(client, bucket.name, payload.continuationToken);
+    let page: Awaited<ReturnType<typeof listBucketPage>>;
+    let missingBucket = false;
+    try {
+      page = await listBucketPage(client, bucket.name, payload.continuationToken);
+    } catch (error) {
+      // A definitive NoSuchBucket response is an authoritative empty inventory:
+      // the bucket was explicitly removed. Do not apply this to access, network,
+      // or other listing errors, which must leave the existing index untouched.
+      const failure = error as { name?: string; Code?: string; code?: string; $metadata?: { httpStatusCode?: number } };
+      const code = failure.name ?? failure.Code ?? failure.code;
+      missingBucket = code === 'NoSuchBucket' || code === 'NoSuchBucketException' || (code === 'NotFound' && failure.$metadata?.httpStatusCode === 404);
+      if (!missingBucket) throw error;
+      page = { objects: [] };
+    }
     const importedResponse = await this.catalogFetch('/scan/import', {
       method: 'POST',
       body: JSON.stringify({ bucketId: bucket.id, scanId: record.id, objects: page.objects }),
@@ -328,7 +350,7 @@ export class JobCoordinator {
       await this.scheduleSoon();
       return;
     }
-    const finish = await this.catalogFetch(`/buckets/${bucket.id}/scan-finish`, { method: 'POST', body: '{}' });
+    const finish = await this.catalogFetch(`/buckets/${bucket.id}/scan-finish`, { method: 'POST', body: JSON.stringify({ scanId: record.id, missing: missingBucket }) });
     if (!finish.ok) throw new Error(`Could not finish bucket scan: ${await finish.text()}`);
     this.updateQueue(record.id, { status: 'completed', progress: scannedCount, total: scannedCount, error: null });
     await this.syncCatalog(record.id, { status: 'completed', progress: scannedCount, total: scannedCount, error: null });
@@ -374,7 +396,7 @@ export class JobCoordinator {
   private async cancelBeforeCommit(row: JobRecord): Promise<void> {
     if (row.type === 'scan_bucket') {
       const scanPayload = this.parseScanPayload(row.payload);
-      await this.catalogFetch(`/buckets/${scanPayload.bucketId}/scan-fail`, { method: 'POST', body: '{}' }).catch(() => undefined);
+      await this.catalogFetch(`/buckets/${scanPayload.bucketId}/scan-fail`, { method: 'POST', body: JSON.stringify({ scanId: row.id }) }).catch(() => undefined);
       this.updateQueue(row.id, { status: 'failed', error: row.error ?? 'Bucket inventory scan was cancelled or exhausted retries.' });
       await this.syncCatalog(row.id, { status: 'failed', error: row.error ?? 'Bucket inventory scan was cancelled or exhausted retries.' });
       return;

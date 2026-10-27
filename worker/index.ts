@@ -225,6 +225,11 @@ function isMissingMultipartUpload(error: unknown): boolean {
   const record = error as { name?: string; $metadata?: { httpStatusCode?: number } };
   return record?.name === 'NoSuchUpload' || record?.name === 'NotFound' || Number(record?.$metadata?.httpStatusCode ?? 0) === 404;
 }
+function isMissingBucket(error: unknown): boolean {
+  const record = error as { name?: string; Code?: string; code?: string; $metadata?: { httpStatusCode?: number } };
+  const code = record?.name ?? record?.Code ?? record?.code;
+  return code === 'NoSuchBucket' || code === 'NoSuchBucketException' || (code === 'NotFound' && Number(record?.$metadata?.httpStatusCode ?? 0) === 404);
+}
 
 async function requireAdmin(env: Env, request: Request): Promise<AdminSession> {
   validateRuntimeSecrets(env);
@@ -607,7 +612,7 @@ async function handleApi(request: Request, env: Env): Promise<Response> {
       if (!queueResponse.ok) throw new Error('Job coordinator refused the bucket scan.');
       scanQueued = true;
     } catch (error) {
-      await internalFetch(env, `/buckets/${bucket.id}/scan-fail`, { method: 'POST', body: '{}' }).catch(() => undefined);
+      await internalFetch(env, `/buckets/${bucket.id}/scan-fail`, { method: 'POST', body: JSON.stringify({ scanId: scanJobId }) }).catch(() => undefined);
       console.error('Could not enqueue initial bucket scan', error);
     }
     await audit(env, 'bucket.attached', username, bucket.id, { accountId, name, quotaBytes, scanQueued, corsConfigured: cors.corsConfigured, corsOrigin: cors.corsOrigin });
@@ -617,10 +622,9 @@ async function handleApi(request: Request, env: Env): Promise<Response> {
   if (bucketScanRetryMatch && method === 'POST') {
     const bucketId = requireUuid(bucketScanRetryMatch[1]);
     const bucket = await getBucket(env, bucketId);
-    if (bucket.scan_status !== 'error') throw new HttpError(409, 'Only a failed initial inventory scan can be restarted.', 'BUCKET_SCAN_NOT_FAILED');
+    if (bucket.scan_status === 'scanning') throw new HttpError(409, 'A bucket inventory scan is already running.', 'BUCKET_SCAN_ACTIVE');
     const scanJobId = randomId();
     const scanPayload = { bucketId, scannedCount: 0, importedCount: 0, bytesSeen: 0 };
-    await internalJson(env, `/buckets/${bucketId}/scan-start`, { method: 'POST', body: '{}' });
     try {
       await internalJson(env, '/jobs', { method: 'POST', body: JSON.stringify({ id: scanJobId, type: 'scan_bucket', payload: scanPayload, total: 0 }) });
       const queued = await jobCoordinator(env).fetch(new Request('https://jobs.internal/internal/enqueue', {
@@ -629,10 +633,10 @@ async function handleApi(request: Request, env: Env): Promise<Response> {
       }));
       if (!queued.ok) throw new Error('Job coordinator refused the bucket scan.');
     } catch (error) {
-      await internalFetch(env, `/buckets/${bucketId}/scan-fail`, { method: 'POST', body: '{}' }).catch(() => undefined);
+      await internalFetch(env, `/buckets/${bucketId}/scan-fail`, { method: 'POST', body: JSON.stringify({ scanId: scanJobId }) }).catch(() => undefined);
       throw new HttpError(503, 'Could not queue bucket scan. The bucket remains unavailable until the scan is retried.', 'SCAN_QUEUE_FAILED');
     }
-    await audit(env, 'bucket.scan_retried', username, bucketId, { scanJobId });
+    await audit(env, bucket.scan_status === 'error' ? 'bucket.scan_retried' : 'bucket.inventory_refreshed', username, bucketId, { scanJobId });
     return json({ ok: true, scanJobId, scanStatus: 'scanning' }, { status: 202 });
   }
   const bucketCorsMatch = /^\/api\/buckets\/([0-9a-f-]{36})\/cors$/.exec(path);
@@ -694,18 +698,53 @@ async function handleApi(request: Request, env: Env): Promise<Response> {
 
   if (path === '/api/files' && method === 'GET') {
     const parentId = url.searchParams.get('parentId');
+    const bucketId = url.searchParams.get('bucketId');
     if (parentId && parentId !== 'root') requireUuid(parentId, 'parentId');
-    const suffix = parentId ? `?parentId=${encodeURIComponent(parentId)}` : '';
+    if (bucketId) requireUuid(bucketId, 'bucketId');
+    const params = new URLSearchParams();
+    if (parentId) params.set('parentId', parentId);
+    if (bucketId) params.set('bucketId', bucketId);
+    const suffix = params.size ? `?${params.toString()}` : '';
     return internalFetch(env, `/files${suffix}`);
+  }
+  const accountBucketVerifyMatch = /^\/api\/accounts\/([0-9a-f-]{36})\/buckets\/verify$/.exec(path);
+  if (accountBucketVerifyMatch && method === 'POST') {
+    const id = requireUuid(accountBucketVerifyMatch[1]);
+    const account = await getAccount(env, id);
+    const client = await clientForAccount(account, env);
+    const buckets = (await internalJson<Array<{ id: string; accountId: string; name: string }>>(env, '/buckets')).filter((bucket) => bucket.accountId === id);
+    const missing: Array<{ id: string; name: string }> = [];
+    const errors: Array<{ id: string; name: string; error: string }> = [];
+    for (const bucket of buckets) {
+      try {
+        await validateBucket(client, bucket.name);
+      } catch (error) {
+        if (isMissingBucket(error)) {
+          await internalJson(env, `/buckets/${bucket.id}/missing`, { method: 'POST', body: '{}' });
+          missing.push({ id: bucket.id, name: bucket.name });
+        } else {
+          errors.push({ id: bucket.id, name: bucket.name, error: error instanceof Error ? error.message : String(error) });
+        }
+      }
+    }
+    await audit(env, 'bucket.availability_checked', username, id, { checked: buckets.length, missing: missing.map((bucket) => bucket.name), errors: errors.map((item) => ({ name: item.name, error: item.error })) });
+    return json({ checked: buckets.length, missing, errors });
   }
   if (path === '/api/files/category' && method === 'GET') {
     const type = url.searchParams.get('type') ?? '';
-    return internalFetch(env, `/files/category?type=${encodeURIComponent(type)}`);
+    const bucketId = url.searchParams.get('bucketId');
+    if (bucketId) requireUuid(bucketId, 'bucketId');
+    return internalFetch(env, `/files/category?type=${encodeURIComponent(type)}${bucketId ? `&bucketId=${encodeURIComponent(bucketId)}` : ''}`);
   }
   if (path === '/api/files/category-counts' && method === 'GET') {
     const parentId = url.searchParams.get('parentId');
+    const bucketId = url.searchParams.get('bucketId');
     if (parentId) requireUuid(parentId, 'parentId');
-    const suffix = parentId ? `?parentId=${encodeURIComponent(parentId)}` : '';
+    if (bucketId) requireUuid(bucketId, 'bucketId');
+    const params = new URLSearchParams();
+    if (parentId) params.set('parentId', parentId);
+    if (bucketId) params.set('bucketId', bucketId);
+    const suffix = params.size ? `?${params.toString()}` : '';
     return internalFetch(env, `/files/category-counts${suffix}`);
   }
   if (path === '/api/files/folders' && method === 'POST') {
@@ -733,12 +772,16 @@ async function handleApi(request: Request, env: Env): Promise<Response> {
   }
   if (path === '/api/uploads' && method === 'GET') return internalFetch(env, '/uploads');
   if (path === '/api/uploads' && method === 'POST') {
-    const input = await readJson<{ name: string; sizeBytes: number; contentType?: string; parentId?: string | null; fingerprint?: string }>(request);
+    const input = await readJson<{ name: string; sizeBytes: number; contentType?: string; parentId?: string | null; fingerprint?: string; allocationMode?: 'balanced' | 'mounted_order' | 'selected'; selectedBucketId?: string | null }>(request);
     const name = safeFileName(input.name);
     const sizeBytes = requireInt(input.sizeBytes, 'sizeBytes', 0, R2_LIMITS.maxObjectBytes);
     const contentType = safeContentType(input.contentType ?? 'application/octet-stream');
     const parentId = input.parentId ? requireUuid(input.parentId, 'parentId') : null;
     const fingerprint = requireString(input.fingerprint ?? `${name}:${sizeBytes}`, 'fingerprint', 1, 500);
+    const allocationMode = input.allocationMode ?? 'balanced';
+    if (!['balanced', 'mounted_order', 'selected'].includes(allocationMode)) throw new HttpError(400, 'Invalid bucket allocation mode.', 'INVALID_ALLOCATION_MODE');
+    const selectedBucketId = input.selectedBucketId ? requireUuid(input.selectedBucketId, 'selectedBucketId') : null;
+    if (allocationMode === 'selected' && !selectedBucketId) throw new HttpError(400, 'Select a storage bucket for this upload.', 'BUCKET_REQUIRED');
     const id = randomId();
     const objectKey = `managed/v1/${id}`;
     let plan: ReturnType<typeof planUpload>;
@@ -748,7 +791,7 @@ async function handleApi(request: Request, env: Env): Promise<Response> {
       throw new HttpError(400, error instanceof Error ? error.message : 'Upload plan is invalid.', 'UPLOAD_TOO_LARGE');
     }
     const { strategy, partSize, partCount } = plan;
-    await internalJson(env, '/uploads/reserve', { method: 'POST', body: JSON.stringify({ id, name, parentId, sizeBytes, contentType, strategy, partSize, partCount, fingerprint, objectKey, createdAt: Date.now() }) });
+    await internalJson(env, '/uploads/reserve', { method: 'POST', body: JSON.stringify({ id, name, parentId, sizeBytes, contentType, strategy, partSize, partCount, fingerprint, objectKey, createdAt: Date.now(), allocationMode, selectedBucketId }) });
     let createdMultipartUploadId: string | null = null;
     let multipartCreateAttempted = false;
     try {

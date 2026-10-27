@@ -70,7 +70,7 @@ const BUILD_MINUTES_QUERY = `query R2DrivePlatformBuildMinutes($accountTag: stri
 
 const REQUESTS_HINT = ' 请确认 Token 具有 Account Analytics → Read 权限，且资源范围包含该账号。';
 const BUILD_MINUTES_HINT = ' Workers Builds 构建分钟数据集可能暂未对该账号开放，请以 Cloudflare 控制台为准。';
-const OBSERVABILITY_HINT = ' 该指标需要 Token 具备 Workers Observability → Write 权限。';
+const OBSERVABILITY_HINT = ' 请确认 Token 具备 Workers Observability → Write 权限，且资源范围包含该账号。';
 
 /** Current UTC day, used for the per-day free allowances. */
 export function getUtcDayWindow(now = Date.now()): PlatformUsageWindow {
@@ -187,8 +187,13 @@ async function fetchDailyObservabilityEvents(accountId: string, token: string, w
     method: 'POST',
     headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json', accept: 'application/json' },
     body: JSON.stringify({
+      // Cloudflare's ad-hoc telemetry query API requires a queryId even when
+      // parameters are supplied inline (the ID is not persisted for this call).
+      queryId: 'r2-drive-daily-observability-events',
       timeframe: { from, to },
       view: 'calculations',
+      chartType: 'aggregate',
+      ignoreSeries: true,
       parameters: { calculations: [{ operator: 'count', alias: 'events' }], limit: 1 },
     }),
   });

@@ -41,11 +41,11 @@ describe('overview account usage card', () => {
     expect(markup).toContain('12.5');
     expect(markup).toContain('周期自 2026-10-08 起');
     expect(markup).toContain('UTC 日 2026-10-26 · 月 2026-10');
-    expect(markup).toContain('未识别操作');
+    expect(markup).toContain('aria-label="R2 保护说明：含 3 次未识别操作');
+    expect(markup).toContain('R2 保护说明：含 3 次未识别操作');
     expect(markup).toContain('R2 保护已启用');
     expect(markup).toContain('只读参考');
-    expect(markup).toContain('href="/accounts"');
-    expect(markup).toContain('用量保护设置');
+    expect(markup).not.toContain('保护设置请在账号连接时配置');
     expect(markup).toContain('aria-label="刷新 主账号 用量"');
     expect(markup).toContain('<h3>主账号</h3>');
     expect(markup).not.toContain(account.accountId);
@@ -56,6 +56,7 @@ describe('overview account usage card', () => {
   it('keeps the other metrics visible when observability lacks permission', () => {
     const markup = renderCard({ platform: { ...platform, observabilityEvents: { value: null, error: '需要 Workers Observability → Write 权限' } } });
     expect(markup).toContain('Workers Observability');
+    expect(markup).toContain('aria-label="今日日志事件：需要 Workers Observability → Write 权限"');
     expect(markup).toContain('1,234');
     expect(markup).toContain('9,876');
     expect(markup).toContain('12.5');
@@ -123,6 +124,8 @@ describe('overview account usage list', () => {
     expect(markup).toContain('R2 保护已启用');
     expect(markup).toContain('<h2>账号用量</h2>');
     expect(markup).toContain('用量统计、权限与保护范围');
+    expect(markup).toContain('连接 R2 账号');
+    expect(markup).not.toContain('href="/accounts"');
     expect(markup.match(/class="bucket-block"/g)).toHaveLength(2);
     expect(markup.match(/class="bucket-row"/g)).toHaveLength(1);
     expect(markup).toContain('photos-bucket');

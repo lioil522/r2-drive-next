@@ -17,6 +17,7 @@ interface UploadReservationInput {
   id: string; name: string; parentId: string | null; sizeBytes: number; contentType: string;
   strategy: 'single' | 'multipart'; partSize: number; partCount: number; fingerprint: string;
   objectKey: string; createdAt: number;
+  allocationMode?: 'balanced' | 'mounted_order' | 'selected'; selectedBucketId?: string | null;
 }
 interface FileDto {
   id: string; name: string; parentId: string | null; bucketId: string | null; objectKey: string | null;
@@ -55,9 +56,14 @@ const SCHEMA = [
     name TEXT NOT NULL, quota_bytes INTEGER NOT NULL CHECK(quota_bytes >= 0),
     used_bytes INTEGER NOT NULL DEFAULT 0 CHECK(used_bytes >= 0),
     reserved_bytes INTEGER NOT NULL DEFAULT 0 CHECK(reserved_bytes >= 0),
-    enabled INTEGER NOT NULL DEFAULT 1, scan_status TEXT NOT NULL DEFAULT 'pending', last_scanned_at INTEGER,
-    created_at INTEGER NOT NULL, UNIQUE(account_id, name)
-  )`,
+     enabled INTEGER NOT NULL DEFAULT 1, scan_status TEXT NOT NULL DEFAULT 'pending', last_scanned_at INTEGER,
+     active_scan_id TEXT,
+     created_at INTEGER NOT NULL, UNIQUE(account_id, name)
+   )`,
+  `CREATE TABLE IF NOT EXISTS bucket_scan_seen (
+     bucket_id TEXT NOT NULL, scan_id TEXT NOT NULL, object_key TEXT NOT NULL,
+     PRIMARY KEY(bucket_id, scan_id, object_key)
+   )`,
   `CREATE TABLE IF NOT EXISTS files (
     id TEXT PRIMARY KEY, name TEXT NOT NULL, parent_id TEXT REFERENCES files(id) ON DELETE RESTRICT,
     bucket_id TEXT REFERENCES buckets(id) ON DELETE RESTRICT, object_key TEXT,
@@ -146,6 +152,7 @@ export class DriveCatalog {
     // CREATE TABLE IF NOT EXISTS does not add columns to an existing Durable Object DB.
     // Keep these additive migrations safe for upgrades from earlier project versions.
     this.ensureColumn('files', 'deleted_at', 'INTEGER');
+    this.ensureColumn('buckets', 'active_scan_id', 'TEXT');
     this.ensureColumn('shares', 'token_ciphertext', 'TEXT');
     this.ensureColumn('share_tickets', 'file_id', 'TEXT');
     this.ensureColumn('accounts', 'analytics_token_ciphertext', 'TEXT');
@@ -203,9 +210,10 @@ export class DriveCatalog {
       if (path.startsWith('/accounts/') && request.method === 'DELETE') return this.deleteAccount(path.split('/')[2]);
       if (path === '/buckets' && request.method === 'GET') return this.listBuckets();
       if (path === '/buckets' && request.method === 'POST') return this.createBucket(await readJson<BucketInput>(request));
-      if (path.startsWith('/buckets/') && path.endsWith('/scan-start') && request.method === 'POST') return this.startBucketScan(path.split('/')[2]);
-      if (path.startsWith('/buckets/') && path.endsWith('/scan-finish') && request.method === 'POST') return this.finishBucketScan(path.split('/')[2]);
-      if (path.startsWith('/buckets/') && path.endsWith('/scan-fail') && request.method === 'POST') return this.failBucketScan(path.split('/')[2]);
+      if (path.startsWith('/buckets/') && path.endsWith('/scan-start') && request.method === 'POST') return this.startBucketScan(path.split('/')[2], await readJson<{ scanId: string }>(request));
+      if (path.startsWith('/buckets/') && path.endsWith('/scan-finish') && request.method === 'POST') return this.finishBucketScan(path.split('/')[2], await readJson<{ scanId: string }>(request));
+      if (path.startsWith('/buckets/') && path.endsWith('/scan-fail') && request.method === 'POST') return this.failBucketScan(path.split('/')[2], await readJson<{ scanId: string }>(request));
+      if (path.startsWith('/buckets/') && path.endsWith('/missing') && request.method === 'POST') return this.markBucketMissing(path.split('/')[2]);
       if (path === '/scan/import' && request.method === 'POST') return this.importObjects(await readJson<Record<string, unknown>>(request));
       if (path.startsWith('/buckets/') && request.method === 'GET') return this.getBucket(path.split('/')[2]);
       if (path.startsWith('/buckets/') && request.method === 'PATCH') return this.updateBucket(path.split('/')[2], await readJson<Record<string, unknown>>(request));
@@ -223,9 +231,9 @@ export class DriveCatalog {
       if (path.startsWith('/uploads/') && path.endsWith('/failed') && request.method === 'POST') return this.failUpload(path.split('/')[2], await readJson<{ error: string }>(request));
       if (path.startsWith('/uploads/') && path.endsWith('/commit') && request.method === 'POST') return this.commitUpload(path.split('/')[2], await readJson<{ etag?: string | null; checksum?: string | null }>(request));
       if (path.startsWith('/uploads/') && path.endsWith('/abort-commit') && request.method === 'POST') return this.abortUpload(path.split('/')[2]);
-      if (path === '/files' && request.method === 'GET') return this.listFiles(url.searchParams.get('parentId'));
-      if (path === '/files/category' && request.method === 'GET') return this.listFilesByCategory(url.searchParams.get('type'));
-      if (path === '/files/category-counts' && request.method === 'GET') return this.categoryCounts(url.searchParams.get('parentId'));
+      if (path === '/files' && request.method === 'GET') return this.listFiles(url.searchParams.get('parentId'), url.searchParams.get('bucketId'));
+      if (path === '/files/category' && request.method === 'GET') return this.listFilesByCategory(url.searchParams.get('type'), url.searchParams.get('bucketId'));
+      if (path === '/files/category-counts' && request.method === 'GET') return this.categoryCounts(url.searchParams.get('parentId'), url.searchParams.get('bucketId'));
       if (path === '/folders' && request.method === 'GET') return this.listFolders();
       if (path === '/trash' && request.method === 'GET') return this.listTrash();
       if (path === '/transfer-events' && request.method === 'GET') return this.listTransferEvents();
@@ -482,31 +490,81 @@ export class DriveCatalog {
     return json({ ok: true });
   }
 
-  private startBucketScan(id: string): Response {
+  private startBucketScan(id: string, input: { scanId: string }): Response {
     const bucket = one(this.sql.exec<BucketRow>('SELECT * FROM buckets WHERE id = ?', id));
     if (!bucket) throw new HttpError(404, 'Bucket not found.', 'BUCKET_NOT_FOUND');
-    if (bucket.scan_status !== 'ready') this.sql.exec("UPDATE buckets SET scan_status = 'scanning' WHERE id = ?", id);
-    return json({ ok: true, scanStatus: bucket.scan_status === 'ready' ? 'ready' : 'scanning' });
+    if (!input.scanId) throw new HttpError(400, 'Scan ID is required.', 'INVALID_SCAN_ID');
+    if (bucket.active_scan_id && bucket.active_scan_id !== input.scanId) throw new HttpError(409, 'Another bucket scan is already running.', 'BUCKET_SCAN_ACTIVE');
+    if (bucket.active_scan_id !== input.scanId) {
+      this.sql.exec('DELETE FROM bucket_scan_seen WHERE bucket_id = ? AND scan_id = ?', id, input.scanId);
+      this.sql.exec("UPDATE buckets SET scan_status = 'scanning', active_scan_id = ? WHERE id = ?", input.scanId, id);
+    }
+    return json({ ok: true, scanStatus: 'scanning' });
   }
 
-  private finishBucketScan(id: string): Response {
+  private finishBucketScan(id: string, input: { scanId: string; missing?: boolean }): Response {
     const bucket = one(this.sql.exec<BucketRow>('SELECT * FROM buckets WHERE id = ?', id));
     if (!bucket) throw new HttpError(404, 'Bucket not found.', 'BUCKET_NOT_FOUND');
-    this.sql.exec("UPDATE buckets SET scan_status = 'ready', last_scanned_at = ? WHERE id = ?", Date.now(), id);
-    return json({ ok: true, scanStatus: 'ready' });
+    if (!input.scanId || bucket.active_scan_id !== input.scanId) throw new HttpError(409, 'Bucket scan was superseded; refusing to finalize a stale inventory.', 'BUCKET_SCAN_STALE');
+    this.ctx.storage.transactionSync(() => {
+      if (input.missing) this.sql.exec('DELETE FROM bucket_scan_seen WHERE bucket_id = ? AND scan_id = ?', id, input.scanId);
+      const stale = this.sql.exec<{ id: string; size_bytes: number } & Record<string, SqlStorageValue>>(
+        `SELECT f.id, f.size_bytes FROM files f WHERE f.bucket_id = ? AND f.object_key IS NOT NULL
+         AND f.deleted_at IS NULL AND NOT EXISTS (
+           SELECT 1 FROM bucket_scan_seen seen WHERE seen.bucket_id = f.bucket_id AND seen.scan_id = ? AND seen.object_key = f.object_key
+         )`, id, input.scanId,
+      ).toArray();
+      for (const file of stale) {
+        this.sql.exec('UPDATE buckets SET used_bytes = MAX(0, used_bytes - ?) WHERE id = ?', Number(file.size_bytes), id);
+        this.sql.exec("UPDATE files SET deleted_at = ?, status = 'ready', updated_at = ? WHERE id = ?", Date.now(), Date.now(), file.id);
+      }
+      // Older scans created visible folders from internal managed/v1 object
+      // keys before matching them to existing logical files. Remove only empty
+      // scan-imported folders; user-created folders use inode/directory.
+      while (one(this.sql.exec<{ count: number }>(
+        `SELECT COUNT(*) AS count FROM files folder WHERE folder.is_folder = 1
+         AND folder.content_type = 'application/x-directory' AND folder.deleted_at IS NULL
+         AND NOT EXISTS (SELECT 1 FROM files child WHERE child.parent_id = folder.id)
+         AND NOT EXISTS (SELECT 1 FROM upload_sessions upload WHERE upload.parent_id = folder.id)
+         AND NOT EXISTS (SELECT 1 FROM shares share WHERE share.file_id = folder.id)`,
+      ))?.count) {
+        this.sql.exec(
+          `DELETE FROM files WHERE is_folder = 1 AND content_type = 'application/x-directory' AND deleted_at IS NULL
+           AND NOT EXISTS (SELECT 1 FROM files child WHERE child.parent_id = files.id)
+           AND NOT EXISTS (SELECT 1 FROM upload_sessions upload WHERE upload.parent_id = files.id)
+           AND NOT EXISTS (SELECT 1 FROM shares share WHERE share.file_id = files.id)`,
+        );
+      }
+      this.sql.exec('DELETE FROM bucket_scan_seen WHERE bucket_id = ? AND scan_id = ?', id, input.scanId);
+      this.sql.exec('UPDATE buckets SET scan_status = ?, active_scan_id = NULL, last_scanned_at = ? WHERE id = ?', input.missing ? 'missing' : 'ready', Date.now(), id);
+    });
+    return json({ ok: true, scanStatus: input.missing ? 'missing' : 'ready' });
   }
 
-  private failBucketScan(id: string): Response {
-    this.sql.exec("UPDATE buckets SET scan_status = 'error' WHERE id = ? AND scan_status != 'ready'", id);
+  private markBucketMissing(id: string): Response {
+    const bucket = one(this.sql.exec<BucketRow>('SELECT * FROM buckets WHERE id = ?', id));
+    if (!bucket) throw new HttpError(404, 'Bucket not found.', 'BUCKET_NOT_FOUND');
+    this.sql.exec("UPDATE buckets SET scan_status = 'missing', active_scan_id = NULL WHERE id = ?", id);
+    return json({ ok: true, scanStatus: 'missing' });
+  }
+
+  private failBucketScan(id: string, input: { scanId: string }): Response {
+    if (!input.scanId) throw new HttpError(400, 'Scan ID is required.', 'INVALID_SCAN_ID');
+    this.ctx.storage.transactionSync(() => {
+      this.sql.exec("UPDATE buckets SET scan_status = 'error', active_scan_id = NULL WHERE id = ? AND (active_scan_id = ? OR (active_scan_id IS NULL AND scan_status != 'ready'))", id, input.scanId);
+      this.sql.exec('DELETE FROM bucket_scan_seen WHERE bucket_id = ? AND scan_id = ?', id, input.scanId);
+    });
     return json({ ok: true });
   }
 
   private importObjects(input: Record<string, unknown>): Response {
     const bucketId = String(input.bucketId ?? '');
+    const scanId = String(input.scanId ?? '');
     const objects = input.objects;
     if (!Array.isArray(objects) || objects.length > 1000) throw new HttpError(400, 'A scan batch must contain at most 1,000 objects.', 'INVALID_SCAN_BATCH');
     const bucket = one(this.sql.exec<BucketRow>('SELECT * FROM buckets WHERE id = ?', bucketId));
     if (!bucket) throw new HttpError(404, 'Bucket not found.', 'BUCKET_NOT_FOUND');
+    if (!scanId || bucket.active_scan_id !== scanId) throw new HttpError(409, 'Bucket scan was superseded; refusing to import stale inventory.', 'BUCKET_SCAN_STALE');
     let imported = 0;
     let updated = 0;
     let bytesAdded = 0;
@@ -519,10 +577,36 @@ export class DriveCatalog {
         const size = Number(object.size);
         if (!Number.isSafeInteger(size) || size < 0) throw new HttpError(400, 'Invalid R2 object size in scan batch.', 'INVALID_SCAN_OBJECT');
         const key = object.key;
+        this.sql.exec('INSERT OR IGNORE INTO bucket_scan_seen(bucket_id, scan_id, object_key) VALUES(?, ?, ?)', bucketId, scanId, key);
         const etag = typeof object.etag === 'string' ? object.etag : null;
-        const lastModified = Number.isSafeInteger(Number(object.lastModified)) ? Number(object.lastModified) : now;
+        const lastModified = typeof object.lastModified === 'number' && Number.isSafeInteger(object.lastModified) ? object.lastModified : now;
         // Empty S3-style folder marker objects do not contain file bytes; folders are reconstructed from child keys.
         if (key.endsWith('/') && size === 0) continue;
+        // Managed object keys are an internal storage detail. Match them to the
+        // existing logical file before interpreting arbitrary R2 keys as paths.
+        const existing = one(this.sql.exec<FileRow>('SELECT * FROM files WHERE bucket_id = ? AND object_key = ?', bucketId, key));
+        if (existing) {
+          const oldSize = Number(existing.size_bytes);
+          if (existing.deleted_at != null) {
+            this.sql.exec('UPDATE buckets SET used_bytes = used_bytes + ? WHERE id = ?', size, bucketId);
+            this.sql.exec('UPDATE files SET size_bytes = ?, etag = ?, updated_at = ?, deleted_at = NULL, status = ? WHERE id = ?', size, etag, now, 'ready', existing.id);
+            imported += 1;
+            bytesAdded += size;
+            continue;
+          }
+          if (oldSize !== size) {
+            this.sql.exec('UPDATE buckets SET used_bytes = MAX(0, used_bytes + ?) WHERE id = ?', size - oldSize, bucketId);
+            this.sql.exec('UPDATE files SET size_bytes = ?, etag = ?, updated_at = ? WHERE id = ?', size, etag, now, existing.id);
+            updated += 1;
+          } else if (existing.etag !== etag) {
+            this.sql.exec('UPDATE files SET etag = ?, updated_at = ? WHERE id = ?', etag, now, existing.id);
+          }
+          continue;
+        }
+        // An unknown managed key cannot be reconstructed safely because the
+        // original user-facing name and logical parent live only in the catalog.
+        // Keep it out of the UI rather than exposing "managed/v1" internals.
+        if (key.startsWith('managed/v1/')) continue;
         let parentId: string | null = null;
         const segments = key.split('/').filter((segment) => segment.length > 0);
         if (!segments.length) continue;
@@ -538,18 +622,6 @@ export class DriveCatalog {
           parentId = folder.id;
         }
         let name = this.safeImportedName(segments[segments.length - 1] ?? key);
-        const existing = one(this.sql.exec<FileRow>('SELECT * FROM files WHERE bucket_id = ? AND object_key = ?', bucketId, key));
-        if (existing) {
-          const oldSize = Number(existing.size_bytes);
-          if (oldSize !== size) {
-            this.sql.exec('UPDATE buckets SET used_bytes = MAX(0, used_bytes + ?) WHERE id = ?', size - oldSize, bucketId);
-            this.sql.exec('UPDATE files SET size_bytes = ?, etag = ?, updated_at = ? WHERE id = ?', size, etag, now, existing.id);
-            updated += 1;
-          } else if (existing.etag !== etag) {
-            this.sql.exec('UPDATE files SET etag = ?, updated_at = ? WHERE id = ?', etag, now, existing.id);
-          }
-          continue;
-        }
         const sibling = one(this.sql.exec<{ id: string }>('SELECT id FROM files WHERE parent_id IS ? AND name = ? LIMIT 1', parentId, name));
         if (sibling) {
           const suffix = ` (${this.safeImportedName(bucket.name)})`;
@@ -565,7 +637,7 @@ export class DriveCatalog {
         imported += 1;
         bytesAdded += size;
       }
-      this.sql.exec("UPDATE buckets SET scan_status = 'scanning' WHERE id = ? AND scan_status != 'ready'", bucketId);
+      this.sql.exec("UPDATE buckets SET scan_status = 'scanning' WHERE id = ? AND active_scan_id = ?", bucketId, scanId);
     });
     return json({ imported, updated, bytesAdded });
   }
@@ -584,12 +656,28 @@ export class DriveCatalog {
       if (one(this.sql.exec('SELECT id FROM files WHERE name = ? AND parent_id IS ? AND deleted_at IS NULL', input.name, input.parentId))) throw new HttpError(409, 'An item with this name already exists in the folder.', 'NAME_CONFLICT');
       if (one(this.sql.exec("SELECT id FROM upload_sessions WHERE name = ? AND parent_id IS ? AND status NOT IN ('complete','aborted')", input.name, input.parentId))) throw new HttpError(409, 'An upload with this name is already in progress in the folder.', 'NAME_CONFLICT');
       if (one(this.sql.exec('SELECT id FROM upload_sessions WHERE id = ?', input.id))) throw new HttpError(409, 'Upload session already exists.', 'UPLOAD_EXISTS');
-      selected = one(this.sql.exec<BucketRow>(
-        `SELECT * FROM buckets WHERE enabled = 1 AND scan_status = 'ready' AND (quota_bytes - used_bytes - reserved_bytes) >= ?
-         ORDER BY CASE WHEN quota_bytes = 0 THEN 1 ELSE (used_bytes + reserved_bytes) * 1.0 / quota_bytes END ASC, created_at ASC LIMIT 1`,
-        input.sizeBytes,
-      ));
-      if (!selected) throw new HttpError(409, 'No enabled bucket has enough available capacity.', 'INSUFFICIENT_CAPACITY');
+      const allocationMode = input.allocationMode ?? 'balanced';
+      if (!['balanced', 'mounted_order', 'selected'].includes(allocationMode)) throw new HttpError(400, 'Invalid bucket allocation mode.', 'INVALID_ALLOCATION_MODE');
+      if (allocationMode === 'selected') {
+        if (!input.selectedBucketId) throw new HttpError(400, 'Select a storage bucket for this upload.', 'BUCKET_REQUIRED');
+        selected = one(this.sql.exec<BucketRow>(
+          `SELECT * FROM buckets WHERE id = ? AND enabled = 1 AND scan_status = 'ready'
+           AND (quota_bytes - used_bytes - reserved_bytes) >= ?`, input.selectedBucketId, input.sizeBytes,
+        ));
+        if (!selected) throw new HttpError(409, '指定存储桶不可用或剩余空间不足；未切换到其他桶。', 'SELECTED_BUCKET_UNAVAILABLE');
+      } else if (allocationMode === 'mounted_order') {
+        selected = one(this.sql.exec<BucketRow>(
+          `SELECT * FROM buckets WHERE enabled = 1 AND scan_status = 'ready' AND (quota_bytes - used_bytes - reserved_bytes) >= ?
+           ORDER BY created_at ASC, id ASC LIMIT 1`, input.sizeBytes,
+        ));
+      } else {
+        selected = one(this.sql.exec<BucketRow>(
+          `SELECT * FROM buckets WHERE enabled = 1 AND scan_status = 'ready' AND (quota_bytes - used_bytes - reserved_bytes) >= ?
+           ORDER BY CASE WHEN quota_bytes = 0 THEN 1 ELSE (used_bytes + reserved_bytes) * 1.0 / quota_bytes END ASC, created_at ASC LIMIT 1`,
+          input.sizeBytes,
+        ));
+      }
+      if (!selected) throw new HttpError(409, '没有可用且剩余空间足够的存储桶。', 'INSUFFICIENT_CAPACITY');
       this.sql.exec('UPDATE buckets SET reserved_bytes = reserved_bytes + ? WHERE id = ?', input.sizeBytes, selected.id);
       this.sql.exec(
         `INSERT INTO upload_sessions(id, name, parent_id, bucket_id, object_key, size_bytes, content_type, status, strategy,
@@ -758,30 +846,53 @@ export class DriveCatalog {
     return json(this.fileDtos(rows));
   }
 
-  private listFiles(parentId: string | null): Response {
+  private listFiles(parentId: string | null, bucketId: string | null): Response {
     const parent: string | null = parentId === null || parentId === '' || parentId === 'root' ? null : parentId;
+    if (bucketId && !one(this.sql.exec('SELECT id FROM buckets WHERE id = ?', bucketId))) throw new HttpError(404, 'Bucket not found.', 'BUCKET_NOT_FOUND');
     if (parent && !one(this.sql.exec('SELECT id FROM files WHERE id = ? AND is_folder = 1 AND deleted_at IS NULL', parent))) throw new HttpError(404, 'Folder not found.', 'FOLDER_NOT_FOUND');
     // Keep in-flight items visible. Hiding them would make a long migration/deletion look like data loss.
-    const rows = parent === null
+    const rows = bucketId
+      ? this.sql.exec<FileRow>(
+        `WITH RECURSIVE scoped(id, parent_id) AS (
+           SELECT id, parent_id FROM files WHERE bucket_id = ? AND deleted_at IS NULL
+           UNION SELECT parent.id, parent.parent_id FROM files parent JOIN scoped child ON child.parent_id = parent.id WHERE parent.deleted_at IS NULL
+         )
+         SELECT * FROM files WHERE parent_id IS ? AND deleted_at IS NULL AND status IN ('ready','migrating','deleting')
+           AND (bucket_id = ? OR id IN (SELECT id FROM scoped))
+         ORDER BY is_folder DESC, name COLLATE NOCASE ASC`, bucketId, parent, bucketId,
+      ).toArray()
+      : parent === null
       ? this.sql.exec<FileRow>("SELECT * FROM files WHERE parent_id IS NULL AND deleted_at IS NULL AND status IN ('ready','migrating','deleting') ORDER BY is_folder DESC, name COLLATE NOCASE ASC").toArray()
       : this.sql.exec<FileRow>("SELECT * FROM files WHERE parent_id = ? AND deleted_at IS NULL AND status IN ('ready','migrating','deleting') ORDER BY is_folder DESC, name COLLATE NOCASE ASC", parent).toArray();
-    return json(this.fileDtos(rows));
+    return json(this.fileDtos(rows, bucketId));
   }
 
-  private listFilesByCategory(type: string | null): Response {
+  private listFilesByCategory(type: string | null, bucketId: string | null): Response {
     // "All files" type cards list the whole drive instead of the current directory,
     // so the card count and the resulting list always describe the same set.
     if (!isRecursiveFileCategory(type)) throw new HttpError(400, 'Unknown file category.', 'VALIDATION_ERROR');
-    const rows = this.sql.exec<FileRow>(
-      "SELECT * FROM files WHERE is_folder = 0 AND deleted_at IS NULL AND status IN ('ready','migrating','deleting') ORDER BY updated_at DESC, name COLLATE NOCASE ASC",
-    ).toArray();
+    if (bucketId && !one(this.sql.exec('SELECT id FROM buckets WHERE id = ?', bucketId))) throw new HttpError(404, 'Bucket not found.', 'BUCKET_NOT_FOUND');
+    const rows = bucketId
+      ? this.sql.exec<FileRow>("SELECT * FROM files WHERE is_folder = 0 AND bucket_id = ? AND deleted_at IS NULL AND status IN ('ready','migrating','deleting') ORDER BY updated_at DESC, name COLLATE NOCASE ASC", bucketId).toArray()
+      : this.sql.exec<FileRow>("SELECT * FROM files WHERE is_folder = 0 AND deleted_at IS NULL AND status IN ('ready','migrating','deleting') ORDER BY updated_at DESC, name COLLATE NOCASE ASC").toArray();
     return json(this.fileDtos(rows.filter((row) => fileCategoryOf({ name: row.name, contentType: row.content_type, isFolder: false }) === type)));
   }
 
-  private categoryCounts(parentId: string | null): Response {
+  private categoryCounts(parentId: string | null, bucketId: string | null): Response {
     // The root scope covers every live item in the drive; a folder scope only covers
     // that folder's direct items, matching what the list shows for the folder.
-    const rows = parentId
+    if (bucketId && !one(this.sql.exec('SELECT id FROM buckets WHERE id = ?', bucketId))) throw new HttpError(404, 'Bucket not found.', 'BUCKET_NOT_FOUND');
+    const rows = bucketId
+      ? this.sql.exec<CategoryCountRow>(
+        `WITH RECURSIVE scoped(id, parent_id) AS (
+           SELECT id, parent_id FROM files WHERE bucket_id = ? AND deleted_at IS NULL
+           UNION SELECT parent.id, parent.parent_id FROM files parent JOIN scoped child ON child.parent_id = parent.id WHERE parent.deleted_at IS NULL
+         )
+         SELECT name, content_type, is_folder FROM files WHERE deleted_at IS NULL AND status IN ('ready','migrating','deleting')
+           AND (bucket_id = ? OR id IN (SELECT id FROM scoped))${parentId ? ' AND parent_id = ?' : ''}`,
+        bucketId, bucketId, ...(parentId ? [parentId] : []),
+      ).toArray()
+      : parentId
       ? this.sql.exec<CategoryCountRow>("SELECT name, content_type, is_folder FROM files WHERE parent_id = ? AND deleted_at IS NULL AND status IN ('ready','migrating','deleting')", parentId).toArray()
       : this.sql.exec<CategoryCountRow>("SELECT name, content_type, is_folder FROM files WHERE deleted_at IS NULL AND status IN ('ready','migrating','deleting')").toArray();
     const counts = emptyFileCategoryCounts();
@@ -801,10 +912,11 @@ export class DriveCatalog {
     return json(this.fileDtos(rows));
   }
 
-  private fileDtos(rows: FileRow[]): FileDto[] {
+  private fileDtos(rows: FileRow[], bucketId: string | null = null): FileDto[] {
     const folderIds = rows.filter((row) => Boolean(row.is_folder)).map((row) => row.id);
     if (!folderIds.length) return rows.map((row) => fileDto(row));
     const placeholders = folderIds.map(() => '?').join(',');
+    const bucketFilter = bucketId ? ' AND bucket_id = ?' : '';
     const summaries = this.sql.exec<FolderSummaryRow>(
       `WITH RECURSIVE tree(root_id,id,is_folder,bucket_id,size_bytes,root_deleted_at) AS (
          SELECT id,id,is_folder,bucket_id,size_bytes,deleted_at FROM files WHERE id IN (${placeholders})
@@ -815,11 +927,11 @@ export class DriveCatalog {
             OR (tree.root_deleted_at IS NOT NULL AND f.deleted_at IS NOT NULL)
        )
        SELECT root_id,
-         COALESCE(SUM(CASE WHEN is_folder=0 THEN size_bytes ELSE 0 END),0) AS size_bytes,
-         COUNT(DISTINCT CASE WHEN is_folder=0 THEN bucket_id END) AS bucket_count,
-         MIN(CASE WHEN is_folder=0 THEN bucket_id END) AS bucket_id
-       FROM tree GROUP BY root_id`,
-      ...folderIds,
+          COALESCE(SUM(CASE WHEN is_folder=0${bucketFilter} THEN size_bytes ELSE 0 END),0) AS size_bytes,
+          COUNT(DISTINCT CASE WHEN is_folder=0${bucketFilter} THEN bucket_id END) AS bucket_count,
+          MIN(CASE WHEN is_folder=0${bucketFilter} THEN bucket_id END) AS bucket_id
+        FROM tree GROUP BY root_id`,
+      ...folderIds, ...Array(bucketId ? 3 : 0).fill(bucketId),
     ).toArray();
     const byId = new Map(summaries.map((summary) => [summary.root_id, summary]));
     return rows.map((row) => fileDto(row, byId.get(row.id)));

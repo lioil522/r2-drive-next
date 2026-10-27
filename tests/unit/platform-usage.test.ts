@@ -105,8 +105,11 @@ describe('fetchPlatformUsage', () => {
         }] } } });
       }
       if (url.includes(`/accounts/${ACCOUNT_ID}/workers/observability/telemetry/query`)) {
-        const request = JSON.parse(String(init?.body)) as { timeframe: { from: number; to: number }; view: string };
+        const request = JSON.parse(String(init?.body)) as { queryId: string; timeframe: { from: number; to: number }; view: string; chartType: string; ignoreSeries: boolean };
         expect(request.view).toBe('calculations');
+        expect(request.queryId).toBe('r2-drive-daily-observability-events');
+        expect(request.chartType).toBe('aggregate');
+        expect(request.ignoreSeries).toBe(true);
         expect(request.timeframe).toEqual({ from: Date.parse('2026-10-25T00:00:00.000Z'), to: NOW });
         return jsonResponse({ success: true, result: { calculations: [{ aggregates: [{ count: 456 }] }] } });
       }

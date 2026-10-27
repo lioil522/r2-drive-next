@@ -55,6 +55,76 @@ beforeEach(() => {
 afterEach(() => { db.close(); rmSync(directory, { recursive: true, force: true }); });
 
 describe('default root folders', () => {
+  it('keeps managed object keys internal and removes empty folders created by older scans', async () => {
+    const instance = catalog();
+    db.exec('DELETE FROM files');
+    db.exec("INSERT INTO accounts(id,name,account_id,credentials_ciphertext,created_at,status) VALUES('account','Account','cloudflare-account','cipher',1,'ready')");
+    db.exec("INSERT INTO buckets(id,account_id,name,quota_bytes,used_bytes,created_at,scan_status) VALUES('bucket','account','bucket-name',1000,10,1,'ready')");
+    db.exec("INSERT INTO files(id,name,parent_id,content_type,created_at,updated_at,is_folder,status) VALUES('photos','图片',NULL,'inode/directory',1,1,1,'ready')");
+    db.exec("INSERT INTO files(id,name,parent_id,bucket_id,object_key,size_bytes,content_type,created_at,updated_at,is_folder,status) VALUES('file','photo.jpg','photos','bucket','managed/v1/file',10,'image/jpeg',1,1,0,'ready')");
+    db.exec("INSERT INTO files(id,name,parent_id,content_type,created_at,updated_at,is_folder,status) VALUES('legacy-managed','managed',NULL,'application/x-directory',1,1,1,'ready'),('legacy-v1','v1','legacy-managed','application/x-directory',1,1,1,'ready')");
+
+    await post(instance, '/buckets/bucket/scan-start', { scanId: 'scan' });
+    await post(instance, '/scan/import', { bucketId: 'bucket', scanId: 'scan', objects: [
+      { key: 'managed/v1/file', size: 10, etag: 'etag' },
+      { key: 'managed/v1/orphan', size: 5, etag: 'orphan' },
+    ] });
+    await post(instance, '/buckets/bucket/scan-finish', { scanId: 'scan' });
+
+    expect(await files(instance)).toEqual([expect.objectContaining({ id: 'photos', name: '图片', sizeBytes: 10 })]);
+    expect(await files(instance, '/files?parentId=photos')).toEqual([expect.objectContaining({ id: 'file', name: 'photo.jpg', parentId: 'photos' })]);
+    expect(db.prepare("SELECT COUNT(*) AS count FROM files WHERE name IN ('managed','v1')").get()?.count).toBe(0);
+    expect(db.prepare("SELECT COUNT(*) AS count FROM files WHERE object_key='managed/v1/orphan'").get()?.count).toBe(0);
+  });
+
+  it('allocates uploads by mounted order or strictly to the selected bucket', async () => {
+    const instance = catalog();
+    db.exec("INSERT INTO accounts(id,name,account_id,credentials_ciphertext,created_at,status) VALUES('account','Account','cloudflare-account','cipher',1,'ready')");
+    db.exec("INSERT INTO buckets(id,account_id,name,quota_bytes,created_at,scan_status) VALUES('first','account','first-bucket',100,1,'ready'),('second','account','second-bucket',100,2,'ready')");
+    const reserve = (id: string, allocationMode: string, selectedBucketId?: string) => post(instance, '/uploads/reserve', {
+      id, name: `${id}.txt`, sizeBytes: 10, contentType: 'text/plain', parentId: null, strategy: 'single',
+      partSize: 10, partCount: 1, fingerprint: id, objectKey: `managed/${id}`, createdAt: 10,
+      allocationMode, selectedBucketId,
+    });
+    const mountedOrder = await reserve('ordered', 'mounted_order');
+    expect(await mountedOrder.json()).toMatchObject({ upload: { bucketId: 'first', bucketName: 'first-bucket' } });
+
+    const selected = await reserve('chosen', 'selected', 'second');
+    expect(await selected.json()).toMatchObject({ upload: { bucketId: 'second', bucketName: 'second-bucket' } });
+
+    db.exec("UPDATE buckets SET used_bytes=95 WHERE id='second'");
+    const fullSelected = await reserve('full', 'selected', 'second');
+    expect(fullSelected.status).toBe(409);
+    expect(await fullSelected.json()).toMatchObject({ code: 'SELECTED_BUCKET_UNAVAILABLE' });
+  });
+
+  it('reconciles missing objects only after a complete scan and restores objects that reappear', async () => {
+    const instance = catalog();
+    db.exec("INSERT INTO accounts(id,name,account_id,credentials_ciphertext,created_at,status) VALUES('account','Account','cloudflare-account','cipher',1,'ready')");
+    db.exec("INSERT INTO buckets(id,account_id,name,quota_bytes,used_bytes,created_at,scan_status) VALUES('bucket','account','bucket-name',1000,15,1,'ready')");
+    db.exec("INSERT INTO files(id,name,bucket_id,object_key,size_bytes,content_type,created_at,updated_at) VALUES('old','gone.txt','bucket','gone.txt',10,'text/plain',1,1),('kept','kept.txt','bucket','kept.txt',5,'text/plain',1,1)");
+    const scanStart = (scanId: string) => post(instance, '/buckets/bucket/scan-start', { scanId });
+    const importPage = (scanId: string, objects: Array<{ key: string; size: number }>) => post(instance, '/scan/import', { bucketId: 'bucket', scanId, objects });
+
+    await scanStart('failed-scan');
+    await importPage('failed-scan', [{ key: 'kept.txt', size: 5 }]);
+    await post(instance, '/buckets/bucket/scan-fail', { scanId: 'failed-scan' });
+    expect(db.prepare("SELECT deleted_at FROM files WHERE id='old'").get()?.deleted_at).toBeNull();
+
+    await scanStart('complete-scan');
+    await importPage('complete-scan', [{ key: 'kept.txt', size: 5 }]);
+    expect((await post(instance, '/buckets/bucket/scan-finish', { scanId: 'complete-scan' })).status).toBe(200);
+    expect(db.prepare("SELECT deleted_at FROM files WHERE id='old'").get()?.deleted_at).not.toBeNull();
+    expect(db.prepare("SELECT used_bytes FROM buckets WHERE id='bucket'").get()?.used_bytes).toBe(5);
+    expect(await files(instance)).not.toContainEqual(expect.objectContaining({ id: 'old' }));
+
+    await scanStart('restore-scan');
+    await importPage('restore-scan', [{ key: 'gone.txt', size: 10 }, { key: 'kept.txt', size: 5 }]);
+    await post(instance, '/buckets/bucket/scan-finish', { scanId: 'restore-scan' });
+    expect(db.prepare("SELECT deleted_at FROM files WHERE id='old'").get()?.deleted_at).toBeNull();
+    expect(db.prepare("SELECT used_bytes FROM buckets WHERE id='bucket'").get()?.used_bytes).toBe(15);
+  });
+
   it('creates four usable folders on a fresh installation without any R2 buckets', async () => {
     const instance = catalog();
     expect(await (await instance.fetch(new Request('https://catalog.test/internal/setup/status'))).json()).toEqual({ configured: false });

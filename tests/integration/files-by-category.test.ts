@@ -8,6 +8,7 @@ import { createSqliteCatalog } from '../helpers/catalog';
 const origin = 'https://drive.test';
 const accountId = '11111111-1111-4111-8111-111111111111';
 const bucketId = '22222222-2222-4222-8222-222222222222';
+const secondBucketId = '77777777-7777-4777-8777-777777777777';
 const photosId = '33333333-3333-4333-8333-333333333333';
 const nestedId = '44444444-4444-4444-8444-444444444444';
 const docsId = '55555555-5555-4555-8555-555555555555';
@@ -77,6 +78,28 @@ async function names(path: string): Promise<string[]> {
 }
 
 describe('recursive file category listing', () => {
+  it('scopes file management, folder summaries, categories and counts to one bucket', async () => {
+    db.prepare('INSERT INTO buckets(id,account_id,name,quota_bytes,used_bytes,created_at) VALUES(?,?,?,?,?,?)')
+      .run(secondBucketId, accountId, 'second-bucket', 10000, 0, 2);
+    db.prepare(`INSERT INTO files(id,name,parent_id,bucket_id,object_key,size_bytes,content_type,created_at,updated_at,is_folder,status,deleted_at)
+      VALUES(?,?,?,?,?,?,?,?,?,?,?,NULL)`).run(
+      '88888888-8888-4888-8888-888888888888', 'second-only.webp', photosId, secondBucketId,
+      'second-only.webp', 2048, 'image/webp', 1, 1, 0, 'ready',
+    );
+
+    const rootResponse = await request(`/files?bucketId=${secondBucketId}`);
+    expect(rootResponse.status).toBe(200);
+    const root = await rootResponse.json() as Array<{ name: string; sizeBytes: number; bucketId: string | null; bucketCount: number }>;
+    expect(root).toEqual([expect.objectContaining({ name: '项目资料', sizeBytes: 2048, bucketId: secondBucketId, bucketCount: 1 })]);
+    expect(await names(`/files?parentId=${photosId}&bucketId=${secondBucketId}`)).toEqual(['second-only.webp']);
+    expect(await names(`/files/category?type=image&bucketId=${secondBucketId}`)).toEqual(['second-only.webp']);
+
+    const countsResponse = await request(`/files/category-counts?bucketId=${secondBucketId}`);
+    expect(countsResponse.status).toBe(200);
+    expect(await countsResponse.json()).toMatchObject({ all: 2, folder: 1, image: 1, document: 0, video: 0, audio: 0, archive: 0, other: 0 });
+    expect(await names(`/files?bucketId=${bucketId}`)).not.toContain('second-only.webp');
+  });
+
   it('lists matching files from every folder at the drive root', async () => {
     expect(await names('/files/category?type=image')).toEqual(['deep-photo.png', 'root-photo.jpg']);
     expect(await names('/files/category?type=document')).toEqual(['notes.pdf']);

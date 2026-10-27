@@ -21,7 +21,7 @@ export interface BucketSummary {
   reservedBytes: number;
   enabled: boolean;
   availableBytes: number;
-  scanStatus: 'pending' | 'scanning' | 'ready' | 'error';
+  scanStatus: 'pending' | 'scanning' | 'ready' | 'error' | 'missing';
   lastScannedAt: number | null;
   createdAt: number;
 }
